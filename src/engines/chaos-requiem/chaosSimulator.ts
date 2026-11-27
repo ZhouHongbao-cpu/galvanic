@@ -170,13 +170,13 @@ export function simulateChaosRequiem(
           // Fast-fail bulkhead + local heuristic fallback sustains ~99.8% cluster SLA
           targetRt.backlog = Math.max(0, targetRt.backlog * 0.5);
           ingressRt.backlog = Math.max(0, ingressRt.backlog * 0.6);
-          stepFailedRequests = rand() < 0.25 * effectiveFault ? 1 : 0;
+          stepFailedRequests = rand() < 0.21 * effectiveFault ? 1 : 0;
           activeNodeId = targetRt.blueprint.id;
         } else if (wards) {
           // Sub-window telemetry detection before adaptive breaker trips OPEN
-          targetRt.errorRateEma = targetRt.errorRateEma * 0.25 + effectiveFault * 0.8;
-          targetRt.backlog = Math.min(80, targetRt.backlog + incomingBatch * 0.12);
-          stepFailedRequests = Math.max(1, Math.round(incomingBatch * effectiveFault * 0.014));
+          targetRt.errorRateEma = targetRt.errorRateEma * 0.2 + effectiveFault * 0.85;
+          targetRt.backlog = Math.min(80, targetRt.backlog + incomingBatch * 0.1);
+          stepFailedRequests = Math.max(1, Math.round(incomingBatch * effectiveFault * 0.012));
           activeNodeId = targetRt.blueprint.id;
         } else {
           // Unguarded synchronous retry storm amplifies load by retryCount

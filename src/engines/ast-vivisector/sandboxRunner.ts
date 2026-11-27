@@ -54,16 +54,42 @@ function assembleSessionFromExecution(
 ): ChimeraAutopsySession {
   const downsampled = downsampleTelemetryFrames(execRes.frames, MAX_RENDER_FRAMES);
   const kernel = getGalvanicPhysicsKernelSync();
-  const histogram = computeNodeVisitHistogram(staticRes.nodes, downsampled);
+  const runtimeFailure = Boolean(execRes.haltedByWatchdog || execRes.fatalError);
+  const visitedNodeIds = new Set(downsampled.map((f) => f.activeNodeId));
+
+  const sessionNodes = runtimeFailure
+    ? staticRes.nodes.map((n) =>
+        visitedNodeIds.has(n.id) || staticRes.nodes.length <= 3
+          ? {
+              ...n,
+              healthClass: (n.healthClass === 'calcified' ? 'calcified' : 'necrotic') as typeof n.healthClass,
+              complexityScore: Math.max(n.complexityScore, 88),
+              pulseEnergy: 1.0,
+            }
+          : n,
+      )
+    : staticRes.nodes;
+
+  const sessionEdges = runtimeFailure
+    ? staticRes.edges.map((e) => ({
+        ...e,
+        isPathological: true,
+        arcIntensity: 0.95,
+      }))
+    : staticRes.edges;
+
+  const histogram = computeNodeVisitHistogram(sessionNodes, downsampled);
   const entropyBits = Number(kernel.computeShannonEntropy(histogram).toFixed(3));
 
   // Warm up spatial coordinates with 18 deterministic WASM physics iterations
   const agitation = execRes.haltedByWatchdog ? 0.95 : Math.min(0.85, (staticRes.maxCyclomatic - 1) * 0.06);
   for (let i = 0; i < 18; i++) {
-    kernel.stepOrganLayout(staticRes.nodes, staticRes.edges, 0.016, agitation);
+    kernel.stepOrganLayout(sessionNodes, sessionEdges, 0.016, agitation);
   }
 
-  const findings: DiagnosticFinding[] = [...staticRes.findings];
+  const findings: DiagnosticFinding[] = runtimeFailure
+    ? staticRes.findings.filter((f) => f.id !== 'finding-vital-clean')
+    : [...staticRes.findings];
   if (execRes.haltedByWatchdog) {
     findings.unshift({
       id: 'finding-watchdog-seizure',
@@ -112,8 +138,8 @@ function assembleSessionFromExecution(
     sessionId: `viv_${++globalRunCounter}`,
     domain: 'vivisector',
     title,
-    nodes: staticRes.nodes,
-    edges: staticRes.edges,
+    nodes: sessionNodes,
+    edges: sessionEdges,
     frames: downsampled,
     metrics,
     findings,

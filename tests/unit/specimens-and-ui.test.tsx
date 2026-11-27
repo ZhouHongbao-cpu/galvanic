@@ -19,6 +19,8 @@ describe('GALVANIC Studio End-to-End Unit & Integration Suite', () => {
     expect(sessions[1].metrics.maxCyclomatic).toBeGreaterThanOrEqual(12); // Necrotic Monolith
     expect(sessions[1].metrics.necroticNodeCount).toBeGreaterThanOrEqual(1);
     expect(sessions[2].metrics.haltedByWatchdog).toBe(true); // Infinite Seizure
+    expect(sessions[2].nodes.every((n) => n.healthClass === 'necrotic')).toBe(true);
+    expect(sessions[2].findings.some((f) => f.id === 'finding-vital-clean')).toBe(false);
     expect(sessions[3].nodes.some((n) => n.kind === 'loop')).toBe(true); // Quadratic Thrombosis
   });
 
