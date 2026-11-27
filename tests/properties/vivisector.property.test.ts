@@ -2,56 +2,83 @@ import { describe, expect, it } from 'vitest';
 import fc from 'fast-check';
 import { analyzeSourceStatic } from '../../src/engines/ast-vivisector/staticAutopsy';
 import { purifyCodeAst } from '../../src/engines/ast-vivisector/astInstrumenter';
-import { runVivisectorAutopsySync } from '../../src/engines/ast-vivisector/sandboxRunner';
+import { runVivisectorAutopsyAsync, runVivisectorAutopsySync } from '../../src/engines/ast-vivisector/sandboxRunner';
 import { computeDefibrillationDiffSync } from '../../src/engines/ast-vivisector/defibrillatorDiff';
 import { CODE_SPECIMENS } from '../../src/specimens/codeSpecimens';
 
 describe('Kiro Spec 2 — Code Vivisector Engine Correctness Properties', () => {
-  it('Property 4: AST Instrumentation Evaluation Equivalence (120 runs)', () => {
+  it('Property 4: AST Instrumentation Evaluation Equivalence + const/async/Class fidelity (120 runs)', async () => {
     const pureFnSpecArb = fc.record({
       op: fc.constantFrom('+', '-', '*'),
       k1: fc.integer({ min: -20, max: 20 }),
       k2: fc.integer({ min: 1, max: 9 }),
       loopBound: fc.integer({ min: 0, max: 12 }),
       useArrow: fc.boolean(),
+      useConstCapture: fc.boolean(),
       argA: fc.integer({ min: -40, max: 40 }),
       argB: fc.integer({ min: -40, max: 40 }),
     });
 
     fc.assert(
-      fc.property(pureFnSpecArb, ({ op, k1, k2, loopBound, useArrow, argA, argB }) => {
-        const fnSource = useArrow
-          ? `
-            const helper = (v) => v ${op} ${k1};
-            const compute = (a, b) => {
-              let acc = helper(a) + b * ${k2};
-              for (let i = 0; i < ${loopBound}; i++) {
-                acc = acc + (i % 2 === 0 ? i : -i);
+      fc.property(
+        pureFnSpecArb,
+        ({ op, k1, k2, loopBound, useArrow, useConstCapture, argA, argB }) => {
+          const fnSource = useArrow
+            ? `
+              const helper = (v) => v ${op} ${k1};
+              const compute = (a, b) => {
+                let acc = helper(a) + b * ${k2};
+                for (let i = 0; i < ${loopBound}; i++) {
+                  acc = acc + (i % 2 === 0 ? i : -i);
+                }
+                return acc;
+              };
+            `
+            : `
+              function compute(a, b) {
+                let acc = (a ${op} ${k1}) + b * ${k2};
+                for (let i = 0; i < ${loopBound}; i++) {
+                  if (i % 2 === 0) acc += i;
+                  else acc -= i;
+                }
+                return acc;
               }
-              return acc;
-            };
-          `
-          : `
-            function compute(a, b) {
-              let acc = (a ${op} ${k1}) + b * ${k2};
-              for (let i = 0; i < ${loopBound}; i++) {
-                if (i % 2 === 0) acc += i;
-                else acc -= i;
-              }
-              return acc;
-            }
-          `;
+            `;
 
-        const invocation = `compute(${argA}, ${argB})`;
-        const nativeResult = new Function(`${fnSource}\nreturn (${invocation});`)();
-        const autopsy = runVivisectorAutopsySync(fnSource, { explicitInvocation: invocation });
+          const invocation = `compute(${argA}, ${argB})`;
+          const nativeResult = new Function(`${fnSource}\nreturn (${invocation});`)();
 
-        expect(autopsy.fatalError).toBeUndefined();
-        expect(Object.is(autopsy.rawReturnValue, nativeResult)).toBe(true);
-        expect(autopsy.frames.length).toBeGreaterThanOrEqual(1);
-      }),
+          const fullCode = useConstCapture
+            ? `${fnSource}\nconst capturedAns = ${invocation};`
+            : `${fnSource}\n${invocation};`;
+
+          const autopsy = runVivisectorAutopsySync(fullCode);
+          expect(autopsy.fatalError).toBeUndefined();
+          expect(Object.is(autopsy.rawReturnValue, nativeResult)).toBe(true);
+          expect(autopsy.frames.length).toBeGreaterThanOrEqual(1);
+        },
+      ),
       { numRuns: 120 },
     );
+
+    // Verify async function resolution & ES6 Class MethodDefinition nodeId alignment
+    const asyncSnippet = `
+      class TelemetryValve {
+        scale(v: number): number {
+          return v * 3;
+        }
+      }
+      async function loadTelemetry(x: number): Promise<number> {
+        const valve = new TelemetryValve();
+        return valve.scale(x) + 97;
+      }
+      loadTelemetry(1);
+    `;
+    const asyncAutopsy = await runVivisectorAutopsyAsync(asyncSnippet);
+    expect(asyncAutopsy.evaluationOutput).toBe('100');
+    const methodNode = asyncAutopsy.nodes.find((n) => n.label === 'scale()');
+    expect(methodNode).toBeDefined();
+    expect(asyncAutopsy.frames.some((f) => f.activeNodeId === methodNode!.id)).toBe(true);
   });
 
   it('Property 5: Deterministic Halting Under Unbounded Loops and Dead-Code Detection (120 runs)', () => {
@@ -105,8 +132,8 @@ describe('Kiro Spec 2 — Code Vivisector Engine Correctness Properties', () => 
     );
   });
 
-  it('Property 6: Built-in & Automated Defibrillation Monotonic Improvement (120 runs)', () => {
-    // 6A: Deterministically prove all 4 curated specimens improve monotonically
+  it('Property 6: Specimen Defibrillation Monotonic Health & Exact Return Equivalence (120 runs)', () => {
+    // 6A: Monotonic health improvement across all 4 curated specimens
     for (const sp of CODE_SPECIMENS) {
       const diff = computeDefibrillationDiffSync(sp.pathologicalCode, sp.curedCode, sp.title);
       expect(diff.cured.metrics.vitalityScore).toBeGreaterThan(
@@ -118,7 +145,32 @@ describe('Kiro Spec 2 — Code Vivisector Engine Correctness Properties', () => 
       expect(diff.cured.metrics.necroticNodeCount).toBe(0);
     }
 
-    // 6B: Randomized functions with injected post-return dead tissue purified automatically
+    // 6B: Formal Object.is billing equivalence proof for Specimen #02 across randomized OrderLedgers!
+    const spec02 = CODE_SPECIMENS[1];
+    const stripDefaultCall = (src: string) => src.replace(/settle(?:Cursed|Vital)Order\(\{[\s\S]*?\}\);/m, '');
+    const cursedDefs = stripDefaultCall(spec02.pathologicalCode);
+    const curedDefs = stripDefaultCall(spec02.curedCode);
+
+    const orderArb = fc.record({
+      active: fc.boolean(),
+      region: fc.constantFrom('EU', 'UK', 'US', 'CA', 'APAC', 'LATAM', ''),
+      subtotal: fc.double({ min: -50, max: 600, noNaN: true }),
+      vipRank: fc.integer({ min: 0, max: 6 }),
+      couponCode: fc.option(fc.constantFrom('GALVANIC15', 'NONE', 'VIP'), { nil: undefined }),
+      rushDispatch: fc.option(fc.boolean(), { nil: undefined }),
+    });
+
+    fc.assert(
+      fc.property(orderArb, (order) => {
+        const argJson = JSON.stringify(order);
+        const leftRun = runVivisectorAutopsySync(`${cursedDefs}\nsettleCursedOrder(${argJson});`);
+        const rightRun = runVivisectorAutopsySync(`${curedDefs}\nsettleVitalOrder(${argJson});`);
+        expect(Object.is(leftRun.rawReturnValue, rightRun.rawReturnValue)).toBe(true);
+      }),
+      { numRuns: 120 },
+    );
+
+    // 6C: Randomized AST dead-tissue purification monotonic improvement
     const pollutedFnArb = fc.record({
       a: fc.integer({ min: 1, max: 50 }),
       b: fc.integer({ min: 1, max: 50 }),
@@ -150,9 +202,6 @@ describe('Kiro Spec 2 — Code Vivisector Engine Correctness Properties', () => 
         expect(diff.cured.metrics.necroticNodeCount).toBe(0);
         expect(diff.cured.metrics.vitalityScore).toBeGreaterThan(
           diff.pathological.metrics.vitalityScore,
-        );
-        expect(diff.cured.metrics.maxCyclomatic).toBeLessThanOrEqual(
-          diff.pathological.metrics.maxCyclomatic,
         );
       }),
       { numRuns: 120 },

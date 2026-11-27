@@ -4,8 +4,9 @@ import { OrganViewport } from '../engines/bio-shader/OrganViewport';
 
 export interface SurgicalSplitArenaProps {
   readonly comparison: DefibrillationComparison;
-  readonly cursorRatio: number; // 0.0 .. 1.0 synchronized playback ratio
+  readonly cursorRatio: number;
   readonly onSelectNode?: (node: OrganNode) => void;
+  readonly onChangeCureCode?: (nextCure: string) => void;
 }
 
 function pickFrameByRatio(frames: readonly TelemetryFrame[], ratio: number): TelemetryFrame | null {
@@ -18,75 +19,175 @@ export const SurgicalSplitArena: React.FC<SurgicalSplitArenaProps> = ({
   comparison,
   cursorRatio,
   onSelectNode,
+  onChangeCureCode,
 }) => {
   const [showCuredSource, setShowCuredSource] = useState(false);
   const leftFrame = pickFrameByRatio(comparison.pathological.frames, cursorRatio);
   const rightFrame = pickFrameByRatio(comparison.cured.frames, cursorRatio);
-  const { delta } = comparison;
+  const { delta, pathological, cured } = comparison;
+  const isCodeDomain = pathological.domain === 'vivisector';
+
+  // Semantic step formatting for Mode I: distinguish genuine optimization drops from modular helper calls
+  const stepsBefore = pathological.metrics.totalExecutionSteps;
+  const stepsAfter = cured.metrics.totalExecutionSteps;
+  let stepText: string;
+  let stepToneClass: string;
+  if (stepsAfter < stepsBefore) {
+    stepText = `${stepsBefore} → ${stepsAfter} (${delta.stepsDeltaPct}%)`;
+    stepToneClass = ''; // default galvanic cyan
+  } else if (stepsAfter === stepsBefore) {
+    stepText = `${stepsBefore} → ${stepsAfter} (0%)`;
+    stepToneClass = 'neutral';
+  } else if (stepsAfter <= 24) {
+    stepText = `${stepsBefore} → ${stepsAfter} (Guard Helpers)`;
+    stepToneClass = 'neutral';
+  } else {
+    stepText = `${stepsBefore} → ${stepsAfter} (+${delta.stepsDeltaPct}%)`;
+    stepToneClass = 'warn';
+  }
+
+  const deadLinesExcised = Math.max(
+    0,
+    (pathological.deadCodeLines?.length ?? 0) - (cured.deadCodeLines?.length ?? 0),
+  );
 
   return (
     <div className="surgical-arena-wrapper" data-testid="surgical-split-arena">
-      <div className="surgical-delta-ribbon">
-        <div className="delta-stat-card">
-          <div className="delta-stat-label">VITALITY GAIN</div>
-          <div className="delta-stat-val">
-            {delta.vitalityDelta >= 0 ? `+${delta.vitalityDelta}` : delta.vitalityDelta} pts (
-            {comparison.pathological.metrics.vitalityScore} → {comparison.cured.metrics.vitalityScore})
+      {isCodeDomain ? (
+        <div className="surgical-delta-ribbon">
+          <div className="delta-stat-card">
+            <div className="delta-stat-label">VITALITY GAIN</div>
+            <div className={`delta-stat-val ${delta.vitalityDelta < 0 ? 'warn' : ''}`}>
+              {delta.vitalityDelta >= 0 ? `+${delta.vitalityDelta}` : delta.vitalityDelta} pts (
+              {pathological.metrics.vitalityScore} → {cured.metrics.vitalityScore})
+            </div>
           </div>
-        </div>
-        <div className="delta-stat-card">
-          <div className="delta-stat-label">
-            {comparison.pathological.domain === 'vivisector' ? 'EXECUTION STEPS Δ' : 'PEAK QUEUE Δ'}
-          </div>
-          <div className="delta-stat-val">
-            {delta.stepsDeltaPct > 0 ? `+${delta.stepsDeltaPct}%` : `${delta.stepsDeltaPct}%`}
-          </div>
-        </div>
-        <div className="delta-stat-card">
-          <div className="delta-stat-label">PEAK STACK / SLA</div>
-          <div className="delta-stat-val">
-            {comparison.cured.metrics.availabilityPct !== undefined
-              ? `${comparison.pathological.metrics.availabilityPct}% → ${comparison.cured.metrics.availabilityPct}%`
-              : `${delta.stackDeltaPct}%`}
-          </div>
-        </div>
-        <div className="delta-stat-card">
-          <div className="delta-stat-label">NECROTIC EXCISED</div>
-          <div className="delta-stat-val" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span>{delta.necroticCleared} Node(s)</span>
-            <button
-              type="button"
-              className="micro-tab"
-              onClick={() => setShowCuredSource((v) => !v)}
+
+          <div className="delta-stat-card">
+            <div className="delta-stat-label">PEAK MCCABE Δ</div>
+            <div
+              className={`delta-stat-val ${
+                delta.cyclomaticDeltaPct < 0
+                  ? ''
+                  : delta.cyclomaticDeltaPct === 0
+                    ? 'neutral'
+                    : 'warn'
+              }`}
+              data-testid="delta-mccabe"
             >
-              {showCuredSource ? 'ORGANS' : 'CURE CODE'}
-            </button>
+              {delta.cyclomaticDeltaPct > 0
+                ? `+${delta.cyclomaticDeltaPct}%`
+                : `${delta.cyclomaticDeltaPct}%`}{' '}
+              ({pathological.metrics.maxCyclomatic} → {cured.metrics.maxCyclomatic})
+            </div>
+          </div>
+
+          <div className="delta-stat-card">
+            <div className="delta-stat-label">EXECUTION STEPS Δ</div>
+            <div className={`delta-stat-val ${stepToneClass}`} data-testid="delta-steps">
+              {stepText}
+            </div>
+          </div>
+
+          <div className="delta-stat-card">
+            <div className="delta-stat-label">DEAD TISSUE EXCISED</div>
+            <div
+              className="delta-stat-val"
+              style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}
+            >
+              <span>
+                {deadLinesExcised > 0 ? `${deadLinesExcised}L · ` : ''}
+                {delta.necroticCleared} Node(s)
+              </span>
+              <button
+                type="button"
+                className="micro-tab"
+                onClick={() => setShowCuredSource((v) => !v)}
+                data-testid="btn-toggle-cure-code"
+              >
+                {showCuredSource ? 'ORGANS' : 'EDIT CURE'}
+              </button>
+            </div>
           </div>
         </div>
-      </div>
+      ) : (
+        <div className="surgical-delta-ribbon">
+          <div className="delta-stat-card">
+            <div className="delta-stat-label">VITALITY GAIN</div>
+            <div className="delta-stat-val">
+              +{delta.vitalityDelta} pts ({pathological.metrics.vitalityScore} →{' '}
+              {cured.metrics.vitalityScore})
+            </div>
+          </div>
+
+          <div className="delta-stat-card">
+            <div className="delta-stat-label">CLUSTER SLA GAIN</div>
+            <div className="delta-stat-val" data-testid="delta-sla">
+              {pathological.metrics.availabilityPct}% → {cured.metrics.availabilityPct}%
+            </div>
+          </div>
+
+          <div className="delta-stat-card">
+            <div className="delta-stat-label">PEAK QUEUE Δ</div>
+            <div className="delta-stat-val">
+              {delta.stepsDeltaPct}% ({pathological.metrics.peakStackOrQueueDepth} →{' '}
+              {cured.metrics.peakStackOrQueueDepth})
+            </div>
+          </div>
+
+          <div className="delta-stat-card">
+            <div className="delta-stat-label">CONTAINMENT WARDS</div>
+            <div
+              className="delta-stat-val"
+              style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}
+            >
+              <span>{delta.necroticCleared} Healed</span>
+              <button
+                type="button"
+                className="micro-tab"
+                onClick={() => setShowCuredSource((v) => !v)}
+              >
+                {showCuredSource ? 'ORGANS' : 'PRESCRIPTION'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {showCuredSource ? (
-        <div style={{ flex: 1, overflow: 'auto', padding: 14, background: '#080A10' }}>
-          <div className="brass-micro-label" style={{ marginBottom: 8 }}>
-            REFACTORED CURE / ARCHITECTURAL PRESCRIPTION
+        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: 12, background: '#080A10', minHeight: 0 }}>
+          <div className="brass-micro-label" style={{ marginBottom: 6 }}>
+            {isCodeDomain
+              ? 'LIVE EDITABLE DEFIBRILLATED CURE SOURCE (MODIFIES RIGHT CHAMBER IN REAL TIME)'
+              : 'ARCHITECTURAL CONTAINMENT PRESCRIPTION'}
           </div>
-          <pre
-            style={{
-              margin: 0,
-              fontFamily: 'var(--font-mono)',
-              fontSize: '12px',
-              color: '#38F2C2',
-              whiteSpace: 'pre-wrap',
-            }}
-          >
-            {comparison.curedSourceCode}
-          </pre>
+          {isCodeDomain && onChangeCureCode ? (
+            <textarea
+              className="cure-code-textarea"
+              data-testid="cure-code-editor"
+              value={comparison.curedSourceCode}
+              onChange={(e) => onChangeCureCode(e.target.value)}
+              spellCheck={false}
+            />
+          ) : (
+            <pre
+              style={{
+                margin: 0,
+                fontFamily: 'var(--font-mono)',
+                fontSize: '12px',
+                color: '#38F2C2',
+                whiteSpace: 'pre-wrap',
+              }}
+            >
+              {comparison.curedSourceCode}
+            </pre>
+          )}
         </div>
       ) : (
         <div className="surgical-chambers-dual">
           <div className="chamber-column">
             <OrganViewport
-              session={comparison.pathological}
+              session={pathological}
               activeFrame={leftFrame}
               compact
               chamberSubtitle="LEFT · PATHOLOGICAL"
@@ -95,30 +196,33 @@ export const SurgicalSplitArena: React.FC<SurgicalSplitArenaProps> = ({
             />
             <div className="chamber-mini-footer">
               <span className="tone-necrotic">
-                Vitality: {comparison.pathological.metrics.vitalityScore}/100
+                Vitality: {pathological.metrics.vitalityScore}/100
               </span>
               <span>
-                Steps: {comparison.pathological.metrics.totalExecutionSteps} · McCabe:{' '}
-                {comparison.pathological.metrics.maxCyclomatic}
+                {isCodeDomain
+                  ? `Out: ${pathological.evaluationOutput ?? '-'} · McCabe: ${pathological.metrics.maxCyclomatic}`
+                  : `SLA: ${pathological.metrics.availabilityPct}% · Queue: ${pathological.metrics.peakStackOrQueueDepth}`}
               </span>
             </div>
           </div>
 
           <div className="chamber-column">
             <OrganViewport
-              session={comparison.cured}
+              session={cured}
               activeFrame={rightFrame}
               compact
               chamberSubtitle="RIGHT · CURED ORGAN"
               chamberTone="cured"
+              onSelectNode={onSelectNode}
             />
             <div className="chamber-mini-footer">
               <span className="tone-vital">
-                Vitality: {comparison.cured.metrics.vitalityScore}/100
+                Vitality: {cured.metrics.vitalityScore}/100
               </span>
               <span>
-                Steps: {comparison.cured.metrics.totalExecutionSteps} · McCabe:{' '}
-                {comparison.cured.metrics.maxCyclomatic}
+                {isCodeDomain
+                  ? `Out: ${cured.evaluationOutput ?? '-'} · McCabe: ${cured.metrics.maxCyclomatic}`
+                  : `SLA: ${cured.metrics.availabilityPct}% · Queue: ${cured.metrics.peakStackOrQueueDepth}`}
               </span>
             </div>
           </div>

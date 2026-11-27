@@ -83,7 +83,7 @@ function createWasmBackedKernel(exports: GalvanicWasmExports): GalvanicPhysicsKe
           const eBase = EDGE_BASE_BYTES / 4 + validEdges * 3;
           i32View[eBase] = sIdx;
           i32View[eBase + 1] = dIdx;
-          f32View[eBase + 2] = edge.isPathological ? 0.24 : 0.34;
+          f32View[eBase + 2] = edge.isPathological ? 0.34 : 0.44;
           validEdges++;
         }
       }
@@ -141,8 +141,8 @@ export function createTsParityKernel(): GalvanicPhysicsKernel {
       for (let i = 0; i < nCount; i++) {
         const ni = nodes[i];
         const mass = 1.0 + Math.max(0, Math.min(ni.complexityScore, 100)) * 0.015;
-        let fx = ni.x * -1.85;
-        let fy = ni.y * -1.85;
+        let fx = ni.x * -1.35;
+        let fy = ni.y * -1.35;
         const ang = wasmPhaseTs + i * 2.3999632;
         fx += safeAg * 0.55 * Math.cos(ang);
         fy += safeAg * 0.55 * Math.sin(ang * 1.31);
@@ -156,8 +156,8 @@ export function createTsParityKernel(): GalvanicPhysicsKernel {
             dx = 0.012;
             dy = (i - j) * 0.005;
           }
-          const distSq = Math.max(dx * dx + dy * dy, 0.0036);
-          const rep = 0.032 / distSq;
+          const distSq = Math.max(dx * dx + dy * dy, 0.0049);
+          const rep = 0.056 / distSq;
           fx += dx * rep;
           fy += dy * rep;
         }
@@ -174,7 +174,7 @@ export function createTsParityKernel(): GalvanicPhysicsKernel {
         const dx = nd.x - ns.x;
         const dy = nd.y - ns.y;
         const dist = Math.sqrt(Math.max(dx * dx + dy * dy, 0.0001));
-        const restLen = edge.isPathological ? 0.24 : 0.34;
+        const restLen = edge.isPathological ? 0.34 : 0.44;
         const stretch = (dist - restLen) * 3.4 * safeDt;
         const ux = dx / dist;
         const uy = dy / dist;

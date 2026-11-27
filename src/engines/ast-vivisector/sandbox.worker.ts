@@ -29,11 +29,22 @@ class GalvanicWatchdogHaltedError extends Error {
   }
 }
 
-function safeFormatValue(val: unknown): string {
+export function isThenable(val: unknown): val is PromiseLike<unknown> {
+  return (
+    val !== null &&
+    (typeof val === 'object' || typeof val === 'function') &&
+    typeof (val as { then?: unknown }).then === 'function'
+  );
+}
+
+export function safeFormatValue(val: unknown): string {
   if (val === undefined) return 'undefined';
   if (typeof val === 'number' && Object.is(val, -0)) return '-0';
   if (typeof val === 'number' || typeof val === 'boolean' || val === null) return String(val);
   if (typeof val === 'string') return JSON.stringify(val);
+  if (isThenable(val)) return '[Async Promise — awaiting resolution]';
+  if (val instanceof Map) return `Map(${val.size}) ${JSON.stringify(Array.from(val.entries()))}`;
+  if (val instanceof Set) return `Set(${val.size}) ${JSON.stringify(Array.from(val.values()))}`;
   try {
     return JSON.stringify(val);
   } catch {
@@ -41,20 +52,13 @@ function safeFormatValue(val: unknown): string {
   }
 }
 
-export function executeInstrumentedInHermeticScope(
-  runId: number,
-  runnableScript: string,
-  maxSteps: number,
-): WorkerRunResponse {
+function createHermeticHarness(maxSteps: number) {
   const frames: TelemetryFrame[] = [];
   const logs: string[] = [];
   const callStack: string[] = [];
   let stepCounter = 0;
   let peakStackDepth = 0;
   let rollingLoopHeat = 0;
-  let haltedByWatchdog = false;
-  let fatalError: string | undefined;
-  let rawReturnValue: unknown = undefined;
 
   const startClock = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const nowMs = () =>
@@ -130,22 +134,8 @@ export function executeInstrumentedInHermeticScope(
     },
   };
 
-  try {
-    // Shadow network & timer globals for hermetic client-side safety
-    const fn = new Function(
-      '__g_probe',
-      '__g_loop',
-      'console',
-      'fetch',
-      'XMLHttpRequest',
-      'WebSocket',
-      `"use strict";\n${runnableScript}`,
-    );
-    rawReturnValue = fn(__g_probe, __g_loop, sandboxConsole, undefined, undefined, undefined);
-  } catch (err: unknown) {
+  const recordCaughtError = (err: unknown): { haltedByWatchdog: boolean; fatalError: string } => {
     if (err instanceof GalvanicWatchdogHaltedError) {
-      haltedByWatchdog = true;
-      fatalError = err.message;
       frames.push({
         stepIndex: stepCounter,
         timestampMs: nowMs(),
@@ -157,9 +147,10 @@ export function executeInstrumentedInHermeticScope(
         sourceLine: err.line,
         note: err.message,
       });
-    } else if (err instanceof RangeError || (err instanceof Error && /call stack/i.test(err.message))) {
-      haltedByWatchdog = true;
-      fatalError = `Call-stack seizure halted: ${err.message}`;
+      return { haltedByWatchdog: true, fatalError: err.message };
+    }
+    if (err instanceof RangeError || (err instanceof Error && /call stack/i.test(err.message))) {
+      const msg = `Call-stack seizure halted: ${err.message}`;
       frames.push({
         stepIndex: stepCounter,
         timestampMs: nowMs(),
@@ -168,35 +159,75 @@ export function executeInstrumentedInHermeticScope(
         stackDepth: Math.max(peakStackDepth, 64),
         loopHeat: 1,
         instabilityIndex: 1,
-        note: fatalError,
+        note: msg,
       });
-    } else {
-      fatalError = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
-      frames.push({
-        stepIndex: stepCounter,
-        timestampMs: nowMs(),
-        activeNodeId: callStack[callStack.length - 1] ?? 'fn_root',
-        eventKind: 'FATAL_SEIZURE',
-        stackDepth: Math.max(1, callStack.length),
-        loopHeat: Number(rollingLoopHeat.toFixed(3)),
-        instabilityIndex: 0.95,
-        note: fatalError,
-      });
+      return { haltedByWatchdog: true, fatalError: msg };
     }
+    const msg = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+    frames.push({
+      stepIndex: stepCounter,
+      timestampMs: nowMs(),
+      activeNodeId: callStack[callStack.length - 1] ?? 'fn_root',
+      eventKind: 'FATAL_SEIZURE',
+      stackDepth: Math.max(1, callStack.length),
+      loopHeat: Number(rollingLoopHeat.toFixed(3)),
+      instabilityIndex: 0.95,
+      note: msg,
+    });
+    return { haltedByWatchdog: false, fatalError: msg };
+  };
+
+  return {
+    frames,
+    logs,
+    __g_probe,
+    __g_loop,
+    sandboxConsole,
+    recordCaughtError,
+    getStats: () => ({ stepCounter, peakStackDepth }),
+  };
+}
+
+export function executeInstrumentedInHermeticScope(
+  runId: number,
+  runnableScript: string,
+  maxSteps: number,
+): WorkerRunResponse {
+  const h = createHermeticHarness(maxSteps);
+  let haltedByWatchdog = false;
+  let fatalError: string | undefined;
+  let rawReturnValue: unknown = undefined;
+
+  try {
+    const fn = new Function(
+      '__g_probe',
+      '__g_loop',
+      'console',
+      'fetch',
+      'XMLHttpRequest',
+      'WebSocket',
+      `"use strict";\n${runnableScript}`,
+    );
+    rawReturnValue = fn(h.__g_probe, h.__g_loop, h.sandboxConsole, undefined, undefined, undefined);
+  } catch (err: unknown) {
+    const rec = h.recordCaughtError(err);
+    haltedByWatchdog = rec.haltedByWatchdog;
+    fatalError = rec.fatalError;
   }
 
+  const { stepCounter, peakStackDepth } = h.getStats();
   const formattedOutput = fatalError
     ? `⚠ ${fatalError}`
-    : logs.length > 0 && rawReturnValue === undefined
-      ? logs.join('\n')
+    : h.logs.length > 0 && rawReturnValue === undefined
+      ? h.logs.join('\n')
       : safeFormatValue(rawReturnValue);
 
   return {
     runId,
     rawReturnValue,
     formattedOutput,
-    logs,
-    frames,
+    logs: h.logs,
+    frames: h.frames,
     totalSteps: stepCounter,
     peakStackDepth,
     haltedByWatchdog,
@@ -204,21 +235,91 @@ export function executeInstrumentedInHermeticScope(
   };
 }
 
-// Web Worker message listener when loaded inside dedicated Worker thread
+/**
+ * Async-aware hermetic executor: resolves returned Promises/async functions cleanly
+ * instead of serializing pending Promises as `{}`!
+ */
+export async function executeInstrumentedInHermeticScopeAsync(
+  runId: number,
+  runnableScript: string,
+  maxSteps: number,
+  asyncTimeoutMs = 1100,
+): Promise<WorkerRunResponse> {
+  const h = createHermeticHarness(maxSteps);
+  let haltedByWatchdog = false;
+  let fatalError: string | undefined;
+  let rawReturnValue: unknown = undefined;
+
+  try {
+    const fn = new Function(
+      '__g_probe',
+      '__g_loop',
+      'console',
+      'fetch',
+      'XMLHttpRequest',
+      'WebSocket',
+      `"use strict";\n${runnableScript}`,
+    );
+    const initial = fn(h.__g_probe, h.__g_loop, h.sandboxConsole, undefined, undefined, undefined);
+    if (isThenable(initial)) {
+      let timerId: ReturnType<typeof setTimeout> | undefined;
+      try {
+        rawReturnValue = await Promise.race([
+          Promise.resolve(initial),
+          new Promise((_, reject) => {
+            timerId = setTimeout(
+              () => reject(new GalvanicWatchdogHaltedError('async_promise', 1, maxSteps)),
+              asyncTimeoutMs,
+            );
+          }),
+        ]);
+      } finally {
+        if (timerId !== undefined) clearTimeout(timerId);
+      }
+    } else {
+      rawReturnValue = initial;
+    }
+  } catch (err: unknown) {
+    const rec = h.recordCaughtError(err);
+    haltedByWatchdog = rec.haltedByWatchdog;
+    fatalError = rec.fatalError;
+  }
+
+  const { stepCounter, peakStackDepth } = h.getStats();
+  const formattedOutput = fatalError
+    ? `⚠ ${fatalError}`
+    : h.logs.length > 0 && rawReturnValue === undefined
+      ? h.logs.join('\n')
+      : safeFormatValue(rawReturnValue);
+
+  return {
+    runId,
+    rawReturnValue,
+    formattedOutput,
+    logs: h.logs,
+    frames: h.frames,
+    totalSteps: stepCounter,
+    peakStackDepth,
+    haltedByWatchdog,
+    fatalError,
+  };
+}
+
 const isDedicatedWorker =
   typeof self !== 'undefined' &&
   typeof (self as unknown as { postMessage?: unknown }).postMessage === 'function' &&
   typeof document === 'undefined';
 
 if (isDedicatedWorker) {
-  self.onmessage = (ev: MessageEvent<WorkerRunRequest>) => {
+  self.onmessage = async (ev: MessageEvent<WorkerRunRequest>) => {
     const { runId, runnableScript, maxSteps } = ev.data;
-    const response = executeInstrumentedInHermeticScope(runId, runnableScript, maxSteps);
-    // Strip uncloneable functions/symbols from rawReturnValue before structured clone
+    const response = await executeInstrumentedInHermeticScopeAsync(runId, runnableScript, maxSteps);
     const cloneSafeResponse: WorkerRunResponse = {
       ...response,
       rawReturnValue:
-        typeof response.rawReturnValue === 'function' || typeof response.rawReturnValue === 'symbol'
+        typeof response.rawReturnValue === 'function' ||
+        typeof response.rawReturnValue === 'symbol' ||
+        isThenable(response.rawReturnValue)
           ? undefined
           : response.rawReturnValue,
     };

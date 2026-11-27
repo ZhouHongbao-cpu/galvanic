@@ -36,14 +36,17 @@ export const OrganViewport: React.FC<OrganViewportProps> = ({
   );
   const [hoveredNode, setHoveredNode] = useState<OrganNode | null>(null);
   const [fpsReadout, setFpsReadout] = useState<number>(60);
+  const [isNarrowViewport, setIsNarrowViewport] = useState<boolean>(false);
 
   const sessionRef = useRef(session);
   const frameRef = useRef(activeFrame);
   const hoveredRef = useRef<OrganNode | null>(null);
+  const compactRef = useRef<boolean>(compact);
 
   sessionRef.current = session;
   frameRef.current = activeFrame;
   hoveredRef.current = hoveredNode;
+  compactRef.current = compact;
 
   useEffect(() => {
     let cancelled = false;
@@ -83,13 +86,26 @@ export const OrganViewport: React.FC<OrganViewportProps> = ({
       }
     }
 
+    // Steering Rule 3: Pair both webglcontextlost and webglcontextrestored listeners
     const handleContextLost = (ev: Event) => {
       ev.preventDefault();
       glRenderer?.dispose();
       glRenderer = null;
       setRendererMode('canvas2d');
     };
+
+    const handleContextRestored = () => {
+      if (forceC2D) return;
+      const recreated = WebGLOrganRenderer.tryCreate(glCanvas);
+      if (recreated) {
+        glRenderer?.dispose();
+        glRenderer = recreated;
+        setRendererMode('webgl2');
+      }
+    };
+
     glCanvas.addEventListener('webglcontextlost', handleContextLost);
+    glCanvas.addEventListener('webglcontextrestored', handleContextRestored);
 
     let rafId = 0;
     let lastTs = performance.now();
@@ -114,6 +130,9 @@ export const OrganViewport: React.FC<OrganViewportProps> = ({
       const cssH = Math.max(200, Math.floor(rect.height));
       const devW = Math.floor(cssW * dpr);
       const devH = Math.floor(cssH * dpr);
+
+      const narrowNow = cssW < 460;
+      setIsNarrowViewport((prev) => (prev !== narrowNow ? narrowNow : prev));
 
       if (glCanvas.width !== devW || glCanvas.height !== devH) {
         glCanvas.width = devW;
@@ -143,6 +162,7 @@ export const OrganViewport: React.FC<OrganViewportProps> = ({
         timeSec: (now - startTs) / 1000,
         agitation,
         vitalityScore: curSession.metrics.vitalityScore,
+        compact: compactRef.current || narrowNow,
       };
 
       const hudCtx = hudCanvas.getContext('2d');
@@ -169,6 +189,7 @@ export const OrganViewport: React.FC<OrganViewportProps> = ({
     return () => {
       window.cancelAnimationFrame(rafId);
       glCanvas.removeEventListener('webglcontextlost', handleContextLost);
+      glCanvas.removeEventListener('webglcontextrestored', handleContextRestored);
       glRenderer?.dispose();
     };
   }, [rendererMode]);
@@ -213,6 +234,15 @@ export const OrganViewport: React.FC<OrganViewportProps> = ({
         ? 'chamber-border-cyan'
         : '';
 
+  const defaultTitle =
+    session.domain === 'vivisector'
+      ? isNarrowViewport
+        ? 'CALL ORGAN'
+        : 'BIO-ELECTRIC CALL ORGAN'
+      : isNarrowViewport
+        ? 'PIPE ORGAN'
+        : 'DISTRIBUTED PIPE ORGAN';
+
   return (
     <div
       ref={containerRef}
@@ -231,27 +261,35 @@ export const OrganViewport: React.FC<OrganViewportProps> = ({
       <canvas ref={hudCanvasRef} className="organ-canvas-layer organ-hud-layer" />
 
       <div className="viewport-corner-tag top-left">
-        <span className="brass-micro-label">
-          {chamberSubtitle ?? (session.domain === 'vivisector' ? 'BIO-ELECTRIC CALL ORGAN' : 'DISTRIBUTED PIPE ORGAN')}
-        </span>
+        <span className="brass-micro-label">{chamberSubtitle ?? defaultTitle}</span>
       </div>
 
       <div className="viewport-corner-tag top-right">
         <span className="engine-pill">
-          {compact
-            ? `${rendererMode === 'webgl2' ? 'WebGL2' : 'Canvas2D'} · WASM`
-            : `${rendererMode === 'webgl2' ? 'WebGL2 GLSL' : 'Canvas2D'} · ${
+          {compact || isNarrowViewport
+            ? `${rendererMode === 'webgl2' ? 'WebGL2' : 'Canvas2D'} · ${
                 wasmBackend === 'wasm-binary' ? 'WASM' : 'TS'
+              }`
+            : `${rendererMode === 'webgl2' ? 'WebGL2 GLSL' : 'Canvas2D'} · ${
+                wasmBackend === 'wasm-binary' ? 'WASM Kernel' : 'TS Parity'
               } · ${fpsReadout} FPS`}
         </span>
       </div>
 
       {!compact && (
-        <div className="viewport-corner-tag bottom-left">
-          <span className="legend-dot vital" /> Vital
-          <span className="legend-dot strained" /> Strained
-          <span className="legend-dot necrotic" /> Necrotic
-          <span className="legend-dot calcified" /> Dead Code
+        <div className="viewport-corner-tag bottom-left" data-testid="organ-legend">
+          <span className="legend-item">
+            <span className="legend-dot vital" /> Vital
+          </span>
+          <span className="legend-item">
+            <span className="legend-dot strained" /> Strained
+          </span>
+          <span className="legend-item">
+            <span className="legend-dot necrotic" /> Necrotic
+          </span>
+          <span className="legend-item">
+            <span className="legend-dot calcified" /> Dead Code
+          </span>
         </div>
       )}
 

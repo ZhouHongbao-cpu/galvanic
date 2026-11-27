@@ -1,7 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { basicSetup } from 'codemirror';
 import { EditorState, StateEffect, StateField } from '@codemirror/state';
-import { Decoration, type DecorationSet, EditorView } from '@codemirror/view';
+import { Decoration, type DecorationSet, EditorView, WidgetType } from '@codemirror/view';
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { tags } from '@lezer/highlight';
 import { javascript } from '@codemirror/lang-javascript';
@@ -10,6 +10,7 @@ import type { SyntaxPathologyReport } from '../chimera-core/types';
 export interface GothicCodeEditorProps {
   readonly code: string;
   readonly deadCodeLines: readonly number[];
+  readonly lineComplexityMap: Readonly<Record<number, number>>;
   readonly activeTraceLine?: number;
   readonly syntaxError?: SyntaxPathologyReport;
   readonly onChangeCode: (nextCode: string) => void;
@@ -18,7 +19,30 @@ export interface GothicCodeEditorProps {
 
 interface LineHighlightPayload {
   readonly deadLines: readonly number[];
+  readonly complexityMap: Readonly<Record<number, number>>;
   readonly activeLine?: number;
+}
+
+class McCabeBadgeWidget extends WidgetType {
+  readonly cyclomatic: number;
+  constructor(cyclomatic: number) {
+    super();
+    this.cyclomatic = cyclomatic;
+  }
+
+  eq(other: McCabeBadgeWidget): boolean {
+    return other.cyclomatic === this.cyclomatic;
+  }
+
+  toDOM(): HTMLElement {
+    const span = document.createElement('span');
+    const severityClass =
+      this.cyclomatic >= 10 ? 'necrotic' : this.cyclomatic >= 5 ? 'strained' : 'vital';
+    span.className = `cm-mccabe-badge ${severityClass}`;
+    span.setAttribute('data-testid', 'mccabe-line-badge');
+    span.textContent = `McCabe C:${this.cyclomatic}`;
+    return span;
+  }
 }
 
 const setLineHighlightsEffect = StateEffect.define<LineHighlightPayload>();
@@ -31,7 +55,7 @@ const lineHighlightsField = StateField.define<DecorationSet>({
     let decos = prev.map(tr.changes);
     for (const eff of tr.effects) {
       if (eff.is(setLineHighlightsEffect)) {
-        const builder: Array<{ from: number; deco: Decoration }> = [];
+        const builder: Array<{ from: number; side: number; deco: Decoration }> = [];
         const doc = tr.state.doc;
 
         for (const ln of eff.value.deadLines) {
@@ -39,6 +63,7 @@ const lineHighlightsField = StateField.define<DecorationSet>({
             const lineInfo = doc.line(ln);
             builder.push({
               from: lineInfo.from,
+              side: 0,
               deco: Decoration.line({ class: 'cm-dead-tissue-line' }),
             });
           }
@@ -48,11 +73,27 @@ const lineHighlightsField = StateField.define<DecorationSet>({
           const lineInfo = doc.line(eff.value.activeLine);
           builder.push({
             from: lineInfo.from,
+            side: 0,
             deco: Decoration.line({ class: 'cm-active-trace-line' }),
           });
         }
 
-        builder.sort((a, b) => a.from - b.from);
+        for (const [lineKey, cyc] of Object.entries(eff.value.complexityMap)) {
+          const ln = Number(lineKey);
+          if (ln >= 1 && ln <= doc.lines && cyc >= 1) {
+            const lineInfo = doc.line(ln);
+            builder.push({
+              from: lineInfo.to,
+              side: 1,
+              deco: Decoration.widget({
+                widget: new McCabeBadgeWidget(cyc),
+                side: 1,
+              }),
+            });
+          }
+        }
+
+        builder.sort((a, b) => (a.from !== b.from ? a.from - b.from : a.side - b.side));
         decos = Decoration.set(builder.map((b) => b.deco.range(b.from)));
       }
     }
@@ -103,6 +144,7 @@ const galvanicSyntaxHighlight = HighlightStyle.define([
 export const GothicCodeEditor: React.FC<GothicCodeEditorProps> = ({
   code,
   deadCodeLines,
+  lineComplexityMap,
   activeTraceLine,
   syntaxError,
   onChangeCode,
@@ -142,11 +184,9 @@ export const GothicCodeEditor: React.FC<GothicCodeEditorProps> = ({
       view.destroy();
       viewRef.current = null;
     };
-    // Initialize editor once on mount; external updates sync via effect below
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Sync external specimen changes into CodeMirror without cursor jump on local typing
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
@@ -160,17 +200,17 @@ export const GothicCodeEditor: React.FC<GothicCodeEditorProps> = ({
     }
   }, [code]);
 
-  // Sync dead-code & time-travel line decorations
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
     view.dispatch({
       effects: setLineHighlightsEffect.of({
         deadLines: deadCodeLines,
+        complexityMap: lineComplexityMap,
         activeLine: activeTraceLine,
       }),
     });
-  }, [deadCodeLines, activeTraceLine, code]);
+  }, [deadCodeLines, lineComplexityMap, activeTraceLine, code]);
 
   return (
     <div className="gothic-editor-container" data-testid="gothic-code-editor">

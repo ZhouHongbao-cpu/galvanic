@@ -20,6 +20,7 @@ All fonts are self-hosted via `@fontsource/*` npm packages with zero external CD
 
 - **Acoustic Stethoscope & Cathedral Reverb (`src/engines/audio-stethoscope/`)**: 100% real-time mathematical waveform synthesis (`OscillatorNode`, `BiquadFilterNode`, algorithmic stereo impulse generator) authored from scratch for GALVANIC. Zero pre-recorded `.mp3`, `.wav`, or `.ogg` audio files are used.
 - **Bio-Electric Shaders & SVG Crest (`src/engines/bio-shader/`, `public/favicon.svg`)**: 100% original `#version 300 es` GLSL fragment/vertex shaders, procedural Canvas2D copperplate geometry, and bespoke SVG vector artwork authored for GALVANIC under the MIT License.
+- **Demonstration Video Mastering & AI Transparency Disclosure**: All background pipe-organ drones, clockwork pulses, and Picardy cadence chords in the demonstration video are 100% procedurally synthesized via original Python `numpy` / `scipy` DSP wave-shaping scripts (zero third-party commercial music tracks; immune to Content ID claims). Introductory conceptual visual plates incorporate AI-assisted imagery generated via Meta Muse (`muse.ai`) blended with real-time procedural lightning shaders, while 89%+ of video runtime depicts unedited live browser execution of GALVANIC and Kiro CLI/property-test runs.
 
 ---
 

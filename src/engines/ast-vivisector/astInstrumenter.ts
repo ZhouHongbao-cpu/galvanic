@@ -5,8 +5,13 @@ import { stripTypeScriptSafe } from './staticAutopsy';
 interface MutableAstNode {
   type: string;
   id?: { type: string; name: string } | null;
+  key?: { type?: string; name?: string; value?: unknown };
+  value?: MutableAstNode | null;
+  kind?: string;
+  generator?: boolean;
+  async?: boolean;
   body?: MutableAstNode | MutableAstNode[];
-  expression?: boolean;
+  expression?: boolean | MutableAstNode;
   consequent?: MutableAstNode | MutableAstNode[];
   alternate?: MutableAstNode | null;
   declaration?: MutableAstNode | null;
@@ -14,6 +19,7 @@ interface MutableAstNode {
   init?: MutableAstNode | null;
   callee?: MutableAstNode;
   arguments?: MutableAstNode[];
+  params?: MutableAstNode[];
   loc?: {
     start: { line: number; column: number };
     end: { line: number; column: number };
@@ -55,7 +61,8 @@ function normalizeModuleDeclarations(programBody: MutableAstNode[]): {
 } {
   const out: MutableAstNode[] = [];
   let hasTopLevelCall = false;
-  let lastNamedFn: { name: string; paramCount: number } | null = null;
+  let lastNamedFn: { name: string; paramCount: number } | null;
+  lastNamedFn = null;
 
   for (const stmt of programBody) {
     if (stmt.type === 'ImportDeclaration') {
@@ -166,7 +173,9 @@ function containsCallExpression(node: MutableAstNode | null | undefined): boolea
 
 /**
  * Rewrites AST with lossless enter/exit function probes and loop heat/watchdog counters.
- * Preserves 100% evaluation semantics (Object.is return value equivalence — Property 4).
+ * Preserves 100% evaluation semantics (Object.is return value equivalence — Property 4),
+ * aligns Class MethodDefinition & Object Property IDs with staticAutopsy.ts,
+ * and captures trailing `const ans = fn(...)` values automatically.
  */
 export function instrumentProgramAst(
   rawAst: acorn.Program,
@@ -203,12 +212,32 @@ export function instrumentProgramAst(
       }
     }
 
+    // Align ES6 Class MethodDefinition IDs (`fn_<methodName>_L<valLine>`) with staticAutopsy.ts
+    if (node.type === 'MethodDefinition' && node.value) {
+      const mName =
+        node.key?.name || (node.key?.value !== undefined ? String(node.key.value) : 'method');
+      visitFunctionNode(node.value, mName, node.kind === 'constructor');
+      return;
+    }
+
+    // Align Object Literal Method / Function Property IDs (`fn_<propName>_L<valLine>`) with staticAutopsy.ts
+    if (
+      node.type === 'Property' &&
+      node.value &&
+      (node.value.type === 'FunctionExpression' || node.value.type === 'ArrowFunctionExpression')
+    ) {
+      const pName =
+        node.key?.name || (node.key?.value !== undefined ? String(node.key.value) : 'prop_fn');
+      visitFunctionNode(node.value, pName, false);
+      return;
+    }
+
     if (
       node.type === 'FunctionDeclaration' ||
       node.type === 'FunctionExpression' ||
       node.type === 'ArrowFunctionExpression'
     ) {
-      visitFunctionNode(node, hintedName);
+      visitFunctionNode(node, hintedName, false);
       return;
     }
 
@@ -238,12 +267,15 @@ export function instrumentProgramAst(
     transformChildren(node, hintedName);
   }
 
-  function visitFunctionNode(fnNode: MutableAstNode, hintedName?: string): void {
+  function visitFunctionNode(
+    fnNode: MutableAstNode,
+    hintedName?: string,
+    isClassConstructor = false,
+  ): void {
     const line = fnNode.loc?.start.line ?? 1;
-    const rawName = hintedName || fnNode.id?.name || `anon_L${line}`;
+    const rawName = fnNode.id?.name || hintedName || `anon_L${line}`;
     const nodeId = `fn_${rawName.replace(/[^a-zA-Z0-9_]/g, '_')}_L${line}`;
 
-    // Transform nested nodes inside parameters and body first
     if (Array.isArray(fnNode.params)) {
       for (const p of fnNode.params) {
         visitNode(p as MutableAstNode, nodeId);
@@ -256,8 +288,18 @@ export function instrumentProgramAst(
     const enterStmt = parseHelperStmt(`__g_probe(${JSON.stringify(nodeId)}, "ENTER_NODE", ${line});`);
     const exitStmt = parseHelperStmt(`__g_probe(${JSON.stringify(nodeId)}, "EXIT_NODE", ${line});`);
 
-    let innerStatements: MutableAstNode[];
     const currentBody = fnNode.body as MutableAstNode;
+
+    // Preserve generator functions or derived class constructors containing super() without breaking bindings
+    if (fnNode.generator === true || isClassConstructor) {
+      if (currentBody && currentBody.type === 'BlockStatement' && Array.isArray(currentBody.body)) {
+        currentBody.body.unshift(enterStmt);
+        currentBody.body.push(exitStmt);
+      }
+      return;
+    }
+
+    let innerStatements: MutableAstNode[];
     if (fnNode.expression === true || currentBody.type !== 'BlockStatement') {
       fnNode.expression = false;
       innerStatements = [
@@ -294,7 +336,6 @@ export function instrumentProgramAst(
     visitNode(stmt);
   }
 
-  // Transform last expression statement into `return (...)` so execution captures final output cleanly
   const bodyArr = root.body as MutableAstNode[];
   let hasInvoke = normalized.hasTopLevelCall;
 
@@ -309,6 +350,12 @@ export function instrumentProgramAst(
         type: 'ReturnStatement',
         argument: last.expression as MutableAstNode,
       };
+    } else if (last.type === 'VariableDeclaration' && Array.isArray(last.declarations) && last.declarations.length > 0) {
+      // Capture `const ans = doubleIt(21);` so evaluation output returns 42 instead of undefined!
+      const lastDecl = last.declarations[last.declarations.length - 1];
+      if (lastDecl.id?.type === 'Identifier' && lastDecl.id.name) {
+        bodyArr.push(parseHelperStmt(`return ${lastDecl.id.name};`));
+      }
     }
   } else if (normalized.lastNamedFn) {
     const defaultArgs = buildHeuristicArgs(normalized.lastNamedFn.paramCount);
@@ -316,9 +363,21 @@ export function instrumentProgramAst(
     bodyArr.push(autoCall);
     hasInvoke = true;
   } else {
-    // Module root script probe
     bodyArr.unshift(parseHelperStmt(`__g_probe("fn_module_script_L1", "ENTER_NODE", 1);`));
     bodyArr.push(parseHelperStmt(`__g_probe("fn_module_script_L1", "EXIT_NODE", 1);`));
+    if (bodyArr.length >= 2) {
+      const penultimate = bodyArr[bodyArr.length - 2];
+      if (
+        penultimate.type === 'VariableDeclaration' &&
+        Array.isArray(penultimate.declarations) &&
+        penultimate.declarations.length > 0
+      ) {
+        const lastDecl = penultimate.declarations[penultimate.declarations.length - 1];
+        if (lastDecl.id?.type === 'Identifier' && lastDecl.id.name) {
+          bodyArr.push(parseHelperStmt(`return ${lastDecl.id.name};`));
+        }
+      }
+    }
   }
 
   const runnableScript = generate(root as unknown as acorn.Node);
@@ -335,11 +394,6 @@ function buildHeuristicArgs(paramCount: number): string {
   return picked.join(', ');
 }
 
-/**
- * Automated AST Surgical Purifier for custom snippets:
- * 1. Excises unreachable dead statements following unconditional return/throw/break/continue
- * 2. Flattens `if (cond) { return x; } else { ...rest }` guard clauses to reduce nesting depth
- */
 export function purifyCodeAst(rawSource: string): string {
   const stripped = stripTypeScriptSafe(rawSource);
   if (stripped.syntaxError) return rawSource;

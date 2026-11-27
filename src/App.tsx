@@ -14,7 +14,10 @@ import { computeDefibrillationDiffAsync, computeDefibrillationDiffSync } from '.
 import { compareChaosResilience, simulateChaosRequiem } from './engines/chaos-requiem/chaosSimulator';
 import { OrganViewport } from './engines/bio-shader/OrganViewport';
 import { globalStethoscope } from './engines/audio-stethoscope/stethoscopeSynth';
-import { triggerCertificateDownload } from './exporter/autopsyCertificateExporter';
+import {
+  triggerCertificateDownload,
+  triggerCertificatePngDownload,
+} from './exporter/autopsyCertificateExporter';
 import { CathedralHeader } from './components/CathedralHeader';
 import { SpecimenVaultBar } from './components/SpecimenVaultBar';
 import { GothicCodeEditor } from './components/GothicCodeEditor';
@@ -61,7 +64,7 @@ function resolveInitialBootState() {
   const rawHash = typeof window !== 'undefined' ? window.location.hash : '';
   const restored = decodePermalink(rawHash);
   const defaultSpec = CODE_SPECIMENS[0];
-  const defaultChaos = CHAOS_SCENARIOS[1]; // Cascading Retry Apocalypse by default in Mode II
+  const defaultChaos = CHAOS_SCENARIOS[1];
 
   if (!restored) {
     return {
@@ -98,6 +101,7 @@ export const App: React.FC = () => {
   const [domain, setDomain] = useState<ApplicationDomain>(boot.domain);
   const [specimenId, setSpecimenId] = useState<string>(boot.specimenId);
   const [sourceCode, setSourceCode] = useState<string>(boot.sourceCode);
+  const [customCureOverride, setCustomCureOverride] = useState<string | undefined>(undefined);
   const [surgicalMode, setSurgicalMode] = useState<boolean>(boot.surgicalMode);
 
   const [chaosScenarioId, setChaosScenarioId] = useState<string>(boot.chaosScenarioId);
@@ -105,7 +109,6 @@ export const App: React.FC = () => {
   const [faultIntensity, setFaultIntensity] = useState<number>(boot.faultIntensity);
   const [retryCount, setRetryCount] = useState<number>(boot.retryCount);
 
-  // Compute initial session synchronously so cold startup renders a living organ at 0ms
   const [vivisectorSession, setVivisectorSession] = useState<ChimeraAutopsySession>(() => {
     const spec = CODE_SPECIMENS.find((s) => s.id === boot.specimenId) ?? CODE_SPECIMENS[0];
     return runVivisectorAutopsySync(boot.sourceCode, { title: spec.title });
@@ -167,13 +170,18 @@ export const App: React.FC = () => {
   }, []);
 
   const executeCodeDissection = useCallback(
-    async (codeToRun: string, specId: string, withSurgical: boolean, autoPlay: boolean) => {
+    async (
+      codeToRun: string,
+      specId: string,
+      withSurgical: boolean,
+      autoPlay: boolean,
+      cureOverride?: string,
+    ) => {
       const matched = CODE_SPECIMENS.find((s) => s.id === specId);
       const isOriginal = Boolean(matched && matched.pathologicalCode === codeToRun);
       const label = matched && isOriginal ? matched.title : 'Custom Live Specimen';
 
       const nextSession = await runVivisectorAutopsyAsync(codeToRun, { title: label });
-      // Preserve live organ visualization if user is mid-typing a syntax error
       if (nextSession.syntaxError && vivisectorSession.nodes.length > 0) {
         setVivisectorSession({
           ...vivisectorSession,
@@ -186,11 +194,8 @@ export const App: React.FC = () => {
       }
 
       if (withSurgical && !nextSession.syntaxError) {
-        const diff = await computeDefibrillationDiffAsync(
-          codeToRun,
-          isOriginal ? matched?.curedCode : undefined,
-          label,
-        );
+        const targetCure = cureOverride ?? (isOriginal ? matched?.curedCode : undefined);
+        const diff = await computeDefibrillationDiffAsync(codeToRun, targetCure, label);
         setVivisectorComparison(diff);
       }
 
@@ -204,17 +209,15 @@ export const App: React.FC = () => {
     [vivisectorSession],
   );
 
-  // Debounced live static/dynamic update when editing custom code
   useEffect(() => {
     if (domain !== 'vivisector') return;
     const handle = window.setTimeout(() => {
-      void executeCodeDissection(sourceCode, specimenId, surgicalMode, false);
-    }, 260);
+      void executeCodeDissection(sourceCode, specimenId, surgicalMode, false, customCureOverride);
+    }, 220);
     return () => window.clearTimeout(handle);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sourceCode]);
+  }, [sourceCode, customCureOverride]);
 
-  // Playback animation timer driving TimeTravelScrubber + WebAudio Stethoscope
   useEffect(() => {
     if (!isPlaying || activeSession.frames.length === 0) return;
     const intervalMs = Math.max(24, Math.round(58 / playbackSpeed));
@@ -245,11 +248,11 @@ export const App: React.FC = () => {
     setManualLineHighlight(undefined);
     setCursorIndex(0);
     if (domain === 'vivisector') {
-      void executeCodeDissection(sourceCode, specimenId, surgicalMode, true);
+      void executeCodeDissection(sourceCode, specimenId, surgicalMode, true, customCureOverride);
     } else {
       setIsPlaying(true);
     }
-  }, [domain, executeCodeDissection, resilienceWards, sourceCode, specimenId, surgicalMode]);
+  }, [customCureOverride, domain, executeCodeDissection, resilienceWards, sourceCode, specimenId, surgicalMode]);
 
   const handleToggleSurgical = useCallback(() => {
     globalStethoscope.unlockFromUserGesture();
@@ -258,9 +261,10 @@ export const App: React.FC = () => {
       if (next && domain === 'vivisector') {
         const matched = CODE_SPECIMENS.find((s) => s.id === specimenId);
         const isOriginal = Boolean(matched && matched.pathologicalCode === sourceCode);
+        const targetCure = customCureOverride ?? (isOriginal ? matched?.curedCode : undefined);
         const diff = computeDefibrillationDiffSync(
           sourceCode,
-          isOriginal ? matched?.curedCode : undefined,
+          targetCure,
           matched?.title ?? 'Custom Specimen',
         );
         setVivisectorComparison(diff);
@@ -268,7 +272,7 @@ export const App: React.FC = () => {
       }
       return next;
     });
-  }, [domain, sourceCode, specimenId]);
+  }, [customCureOverride, domain, sourceCode, specimenId]);
 
   const handleToggleMute = useCallback(() => {
     globalStethoscope.unlockFromUserGesture();
@@ -279,7 +283,6 @@ export const App: React.FC = () => {
     });
   }, []);
 
-  // Global keyboard shortcuts (Space: Play/Ignite, M: Mute, D: Defibrillation)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -318,6 +321,7 @@ export const App: React.FC = () => {
     if (!spec) return;
     setSpecimenId(spec.id);
     setSourceCode(spec.pathologicalCode);
+    setCustomCureOverride(undefined);
     setManualLineHighlight(undefined);
     const syncSession = runVivisectorAutopsySync(spec.pathologicalCode, { title: spec.title });
     setVivisectorSession(syncSession);
@@ -367,9 +371,17 @@ export const App: React.FC = () => {
     showToast('Zero-backend FNV-1a permalink encoded into URL hash.');
   };
 
-  const handleExportCertificate = () => {
+  const handleExportCertificateSvg = () => {
     triggerCertificateDownload(activeSession, surgicalMode ? activeComparison : null);
     showToast('Forensic Autopsy SVG Certificate generated and downloaded.');
+  };
+
+  const handleExportCertificatePng = () => {
+    void triggerCertificatePngDownload(activeSession, surgicalMode ? activeComparison : null).then(
+      () => {
+        showToast('2x Retina PNG Forensic Certificate rendered and downloaded.');
+      },
+    );
   };
 
   const handleSelectOrganNode = (node: OrganNode) => {
@@ -403,7 +415,8 @@ export const App: React.FC = () => {
             globalStethoscope.setVolume(val);
           }}
           onCopyPermalink={handleCopyPermalink}
-          onExportCertificate={handleExportCertificate}
+          onExportCertificateSvg={handleExportCertificateSvg}
+          onExportCertificatePng={handleExportCertificatePng}
         />
 
         <SpecimenVaultBar
@@ -442,21 +455,23 @@ export const App: React.FC = () => {
         </div>
 
         <main className={`sanctuary-main-grid ${surgicalMode ? 'surgical-expanded' : ''}`}>
-          {/* Left Wing: Gothic Code Editor or Chaos Control Console */}
           <section className={`wing-panel ${mobileTab !== 'source' ? 'mobile-hidden' : ''}`}>
             {domain === 'vivisector' ? (
               <GothicCodeEditor
                 code={sourceCode}
                 deadCodeLines={vivisectorSession.deadCodeLines ?? []}
+                lineComplexityMap={vivisectorSession.lineComplexityMap ?? {}}
                 activeTraceLine={manualLineHighlight ?? activeFrame?.sourceLine}
                 syntaxError={vivisectorSession.syntaxError}
                 onChangeCode={(next) => {
                   setManualLineHighlight(undefined);
+                  setCustomCureOverride(undefined);
                   setSourceCode(next);
                 }}
                 onResetSpecimen={() => {
                   const spec = CODE_SPECIMENS.find((s) => s.id === specimenId) ?? CODE_SPECIMENS[0];
                   setSourceCode(spec.pathologicalCode);
+                  setCustomCureOverride(undefined);
                   setManualLineHighlight(undefined);
                 }}
               />
@@ -480,13 +495,17 @@ export const App: React.FC = () => {
             )}
           </section>
 
-          {/* Center Altar: Single Bio-Organ Viewport or Dual Surgical Defibrillation Arena */}
           <section className={`center-altar ${mobileTab !== 'organ' ? 'mobile-hidden' : ''}`}>
             {surgicalMode && activeComparison ? (
               <SurgicalSplitArena
                 comparison={activeComparison}
                 cursorRatio={cursorRatio}
                 onSelectNode={handleSelectOrganNode}
+                onChangeCureCode={
+                  domain === 'vivisector'
+                    ? (nextCure) => setCustomCureOverride(nextCure)
+                    : undefined
+                }
               />
             ) : (
               <OrganViewport
@@ -497,7 +516,6 @@ export const App: React.FC = () => {
             )}
           </section>
 
-          {/* Right Wing: Forensic Dossier + 2048-pt Cathode Oscilloscope */}
           <aside className={`wing-panel right-wing ${mobileTab !== 'dossier' ? 'mobile-hidden' : ''}`}>
             <ForensicDossierPanel
               session={surgicalMode && activeComparison ? activeComparison.cured : activeSession}

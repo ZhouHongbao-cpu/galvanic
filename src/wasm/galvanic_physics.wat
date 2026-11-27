@@ -129,8 +129,8 @@
         )
 
         ;; Centripetal pull toward origin
-        (local.set $fx (f32.mul (local.get $xi) (f32.const -1.85)))
-        (local.set $fy (f32.mul (local.get $yi) (f32.const -1.85)))
+        (local.set $fx (f32.mul (local.get $xi) (f32.const -1.35)))
+        (local.set $fy (f32.mul (local.get $yi) (f32.const -1.35)))
 
         ;; Galvanic bio-electric tremor proportional to agitation
         (local.set $ang
@@ -175,10 +175,10 @@
                 (local.set $distSq
                   (f32.add (f32.mul (local.get $dx) (local.get $dx)) (f32.mul (local.get $dy) (local.get $dy)))
                 )
-                (if (f32.lt (local.get $distSq) (f32.const 0.0036))
-                  (then (local.set $distSq (f32.const 0.0036)))
+                (if (f32.lt (local.get $distSq) (f32.const 0.0049))
+                  (then (local.set $distSq (f32.const 0.0049)))
                 )
-                (local.set $rep (f32.div (f32.const 0.032) (local.get $distSq)))
+                (local.set $rep (f32.div (f32.const 0.056) (local.get $distSq)))
                 (local.set $fx (f32.add (local.get $fx) (f32.mul (local.get $dx) (local.get $rep))))
                 (local.set $fy (f32.add (local.get $fy) (f32.mul (local.get $dy) (local.get $rep))))
               )

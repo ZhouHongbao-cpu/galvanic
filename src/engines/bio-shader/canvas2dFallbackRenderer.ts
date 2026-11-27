@@ -1,28 +1,27 @@
 import type { OrganNode } from '../../chimera-core/types';
 import type { OrganRenderFrameParams } from './webglOrganRenderer';
 
-function ndcToScreen(nx: number, ny: number, w: number, h: number): [number, number] {
-  const sx = (nx * 0.5 + 0.5) * w;
-  const sy = (-ny * 0.5 + 0.5) * h;
-  return [sx, sy];
+// Module-static constants & reusable map — zero per-frame heap churn (Steering Rule 1)
+const ASTROLABE_RING_RADII = [0.18, 0.32, 0.44] as const;
+const DASH_PATTERN_BRASS = [4, 3];
+const reusableNodeLookup = new Map<string, OrganNode>();
+
+const HEALTH_PALETTES: Record<
+  OrganNode['healthClass'],
+  { readonly stroke: string; readonly glow: string; readonly fill: string }
+> = {
+  necrotic: { stroke: '#C92A3A', glow: 'rgba(201, 42, 58, 0.45)', fill: '#2B0D14' },
+  strained: { stroke: '#E09F3E', glow: 'rgba(224, 159, 62, 0.38)', fill: '#281E10' },
+  calcified: { stroke: '#767065', glow: 'rgba(118, 112, 101, 0.22)', fill: '#1B1A19' },
+  vital: { stroke: '#38F2C2', glow: 'rgba(56, 242, 194, 0.40)', fill: '#0C2422' },
+};
+
+function ndcToScreenX(nx: number, w: number): number {
+  return (nx * 0.5 + 0.5) * w;
 }
 
-function paletteForHealth(health: OrganNode['healthClass']): {
-  stroke: string;
-  glow: string;
-  fill: string;
-} {
-  switch (health) {
-    case 'necrotic':
-      return { stroke: '#C92A3A', glow: 'rgba(201, 42, 58, 0.45)', fill: '#2B0D14' };
-    case 'strained':
-      return { stroke: '#E09F3E', glow: 'rgba(224, 159, 62, 0.38)', fill: '#281E10' };
-    case 'calcified':
-      return { stroke: '#767065', glow: 'rgba(118, 112, 101, 0.22)', fill: '#1B1A19' };
-    case 'vital':
-    default:
-      return { stroke: '#38F2C2', glow: 'rgba(56, 242, 194, 0.40)', fill: '#0C2422' };
-  }
+function ndcToScreenY(ny: number, h: number): number {
+  return (-ny * 0.5 + 0.5) * h;
 }
 
 export function renderCanvas2DOrganScene(
@@ -36,6 +35,7 @@ export function renderCanvas2DOrganScene(
   const cx = width * 0.5;
   const cy = height * 0.5;
   const minDim = Math.min(width, height);
+  const isNarrow = Boolean(params.compact || width < 460);
 
   if (!labelsOnly) {
     const bgGrad = ctx.createRadialGradient(cx, cy, minDim * 0.04, cx, cy, minDim * 0.72);
@@ -49,9 +49,9 @@ export function renderCanvas2DOrganScene(
     ctx.translate(cx, cy);
     ctx.strokeStyle = 'rgba(200, 164, 93, 0.24)';
     ctx.lineWidth = 1;
-    for (const frac of [0.18, 0.32, 0.44]) {
+    for (let i = 0; i < ASTROLABE_RING_RADII.length; i++) {
       ctx.beginPath();
-      ctx.arc(0, 0, minDim * frac, 0, Math.PI * 2);
+      ctx.arc(0, 0, minDim * ASTROLABE_RING_RADII[i], 0, Math.PI * 2);
       ctx.stroke();
     }
 
@@ -68,15 +68,21 @@ export function renderCanvas2DOrganScene(
     }
     ctx.restore();
 
-    const nodeLookup = new Map<string, OrganNode>();
-    for (const n of params.nodes) nodeLookup.set(n.id, n);
+    reusableNodeLookup.clear();
+    for (let i = 0; i < params.nodes.length; i++) {
+      const n = params.nodes[i];
+      reusableNodeLookup.set(n.id, n);
+    }
 
-    for (const edge of params.edges) {
-      const src = nodeLookup.get(edge.sourceId);
-      const dst = nodeLookup.get(edge.targetId);
+    for (let e = 0; e < params.edges.length; e++) {
+      const edge = params.edges[e];
+      const src = reusableNodeLookup.get(edge.sourceId);
+      const dst = reusableNodeLookup.get(edge.targetId);
       if (!src || !dst) continue;
-      const [x1, y1] = ndcToScreen(src.x, src.y, width, height);
-      const [x2, y2] = ndcToScreen(dst.x, dst.y, width, height);
+      const x1 = ndcToScreenX(src.x, width);
+      const y1 = ndcToScreenY(src.y, height);
+      const x2 = ndcToScreenX(dst.x, width);
+      const y2 = ndcToScreenY(dst.y, height);
       const isActive =
         edge.id === params.activeEdgeId ||
         dst.id === params.activeNodeId ||
@@ -114,16 +120,19 @@ export function renderCanvas2DOrganScene(
     }
 
     const count = params.nodes.length;
-    for (const node of params.nodes) {
-      const [sx, sy] = ndcToScreen(node.x, node.y, width, height);
+    for (let i = 0; i < count; i++) {
+      const node = params.nodes[i];
+      const sx = ndcToScreenX(node.x, width);
+      const sy = ndcToScreenY(node.y, height);
       const isSelected = node.id === params.activeNodeId || node.id === params.hoveredNodeId;
-      const pal = paletteForHealth(node.healthClass);
-      const baseR = (count <= 3 ? 34 : count <= 6 ? 27 : 22) + (isSelected ? 5 : 0);
+      const pal = HEALTH_PALETTES[node.healthClass];
+      const scaleMul = isNarrow ? 0.8 : 1.0;
+      const baseR = ((count <= 3 ? 31 : count <= 6 ? 25 : 20) + (isSelected ? 4 : 0)) * scaleMul;
       const beat =
         node.healthClass === 'calcified'
           ? 0
-          : Math.sin(params.timeSec * (3.2 + node.complexityScore * 0.05)) * 2.5;
-      const r = Math.max(14, baseR + beat);
+          : Math.sin(params.timeSec * (3.2 + node.complexityScore * 0.05)) * 2.2;
+      const r = Math.max(13, baseR + beat);
 
       ctx.save();
       const grad = ctx.createRadialGradient(sx, sy, r * 0.15, sx, sy, r * 1.45);
@@ -137,7 +146,7 @@ export function renderCanvas2DOrganScene(
 
       ctx.fillStyle = pal.fill;
       ctx.strokeStyle = pal.stroke;
-      ctx.lineWidth = isSelected ? 2.6 : 1.8;
+      ctx.lineWidth = isSelected ? 2.5 : 1.7;
       ctx.beginPath();
       ctx.arc(sx, sy, r, 0, Math.PI * 2);
       ctx.fill();
@@ -145,9 +154,9 @@ export function renderCanvas2DOrganScene(
 
       ctx.strokeStyle = 'rgba(212, 175, 99, 0.55)';
       ctx.lineWidth = 1;
-      ctx.setLineDash([4, 3]);
+      ctx.setLineDash(DASH_PATTERN_BRASS);
       ctx.beginPath();
-      ctx.arc(sx, sy, r + 5, 0, Math.PI * 2);
+      ctx.arc(sx, sy, r + 4.5, 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
     }
@@ -157,28 +166,35 @@ export function renderCanvas2DOrganScene(
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
-  for (const node of params.nodes) {
-    const [sx, sy] = ndcToScreen(node.x, node.y, width, height);
+  const maxChars = isNarrow ? 26 : 30;
+  const labelOffset = isNarrow ? 29 : params.nodes.length <= 3 ? 40 : 33;
+
+  for (let i = 0; i < params.nodes.length; i++) {
+    const node = params.nodes[i];
+    const sx = ndcToScreenX(node.x, width);
+    const sy = ndcToScreenY(node.y, height);
     const isSelected = node.id === params.activeNodeId || node.id === params.hoveredNodeId;
-    const pal = paletteForHealth(node.healthClass);
-    const labelY = sy + (params.nodes.length <= 3 ? 44 : 36);
+    const pal = HEALTH_PALETTES[node.healthClass];
+    const labelY = sy + labelOffset;
 
-    ctx.font = `${isSelected ? '600' : '500'} 11.5px "JetBrains Mono", Consolas, monospace`;
-    const textLabel = node.label.length > 22 ? `${node.label.slice(0, 20)}..` : node.label;
-    const pillW = Math.max(64, ctx.measureText(textLabel).width + 16);
+    ctx.font = `${isSelected ? '600' : '500'} ${isNarrow ? '10.2px' : '11.2px'} "JetBrains Mono", Consolas, monospace`;
+    const textLabel =
+      node.label.length > maxChars ? `${node.label.slice(0, maxChars - 2)}..` : node.label;
+    const pillW = Math.max(54, ctx.measureText(textLabel).width + 12);
+    const clampedPillX = Math.max(4, Math.min(width - pillW - 4, sx - pillW / 2));
 
-    ctx.fillStyle = 'rgba(7, 8, 12, 0.84)';
+    ctx.fillStyle = 'rgba(7, 8, 12, 0.86)';
     ctx.strokeStyle = isSelected ? pal.stroke : 'rgba(200, 164, 93, 0.36)';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.roundRect(sx - pillW / 2, labelY - 10, pillW, 20, 4);
+    ctx.roundRect(clampedPillX, labelY - 9.5, pillW, 19, 4);
     ctx.fill();
     ctx.stroke();
 
     ctx.fillStyle = isSelected ? '#FFFFFF' : '#EDE6D6';
-    ctx.fillText(textLabel, sx, labelY + 0.5);
+    ctx.fillText(textLabel, clampedPillX + pillW / 2, labelY + 0.5);
 
-    ctx.font = '700 10.5px "JetBrains Mono", Consolas, monospace';
+    ctx.font = `700 ${isNarrow ? '9.8px' : '10.5px'} "JetBrains Mono", Consolas, monospace`;
     ctx.fillStyle = pal.stroke;
     const badgeText =
       node.circuitState && node.circuitState !== 'CLOSED'

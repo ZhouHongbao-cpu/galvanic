@@ -139,6 +139,12 @@ function computeFunctionMetrics(fnNode: AnyAstNode): {
       case 'CallExpression':
         if (node.callee?.type === 'Identifier' && (node.callee as unknown as { name: string }).name) {
           calls.push((node.callee as unknown as { name: string }).name);
+        } else if (
+          node.callee?.type === 'MemberExpression' &&
+          (node.callee as unknown as { property?: { type?: string; name?: string } }).property?.type === 'Identifier'
+        ) {
+          const propName = (node.callee as unknown as { property: { name: string } }).property.name;
+          if (propName) calls.push(propName);
         }
         break;
       default:
@@ -321,7 +327,18 @@ export function analyzeSourceStatic(rawSource: string): StaticAutopsyResult {
       const n = node as AnyAstNode;
       const val = (n as unknown as { value?: AnyAstNode }).value;
       if (val) {
-        registerFunction(val, n.key?.name || 'method');
+        const mName =
+          n.key?.name || (n.key?.value !== undefined ? String(n.key.value) : 'method');
+        registerFunction(val, mName);
+      }
+    },
+    Property(node) {
+      const n = node as AnyAstNode;
+      const val = (n as unknown as { value?: AnyAstNode }).value;
+      if (val && (val.type === 'FunctionExpression' || val.type === 'ArrowFunctionExpression')) {
+        const pName =
+          n.key?.name || (n.key?.value !== undefined ? String(n.key.value) : 'prop_fn');
+        registerFunction(val, pName);
       }
     },
     BlockStatement(node, ancestors) {
@@ -409,7 +426,7 @@ export function analyzeSourceStatic(rawSource: string): StaticAutopsyResult {
 
   discoveredFns.forEach((fn, idx) => {
     if (fn.cyclomatic > maxCyclomatic) maxCyclomatic = fn.cyclomatic;
-    const pos = initialCircularPosition(idx, totalEstimated, totalEstimated > 2 ? 0.42 : 0.28);
+    const pos = initialCircularPosition(idx, totalEstimated, totalEstimated > 2 ? 0.52 : 0.38);
     const health = classifyComplexityHealth(fn.cyclomatic, fn.maxControlDepth);
     const complexityScore = Math.min(
       100,

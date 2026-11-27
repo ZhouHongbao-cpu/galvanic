@@ -98,6 +98,68 @@ function shannonEntropy(counts) {
   return Number(Math.max(0, h).toFixed(3));
 }
 
+/**
+ * Scope-isolated per-function McCabe cyclomatic counter — 100% aligned with src/engines/ast-vivisector/staticAutopsy.ts
+ * Never double-counts nested arrow/function bodies into enclosing outer functions.
+ */
+function computeScopedCyclomatic(fnNode) {
+  let cyclomatic = 1;
+
+  function traverse(node) {
+    if (!node || typeof node !== 'object') return;
+    if (
+      node !== fnNode &&
+      (node.type === 'FunctionDeclaration' ||
+        node.type === 'FunctionExpression' ||
+        node.type === 'ArrowFunctionExpression')
+    ) {
+      return;
+    }
+
+    switch (node.type) {
+      case 'IfStatement':
+      case 'ConditionalExpression':
+      case 'CatchClause':
+      case 'ForStatement':
+      case 'ForInStatement':
+      case 'ForOfStatement':
+      case 'WhileStatement':
+      case 'DoWhileStatement':
+        cyclomatic++;
+        break;
+      case 'SwitchCase':
+        if (node.test !== null && node.test !== undefined) {
+          cyclomatic++;
+        }
+        break;
+      case 'LogicalExpression':
+        if (node.operator === '&&' || node.operator === '||' || node.operator === '??') {
+          cyclomatic++;
+        }
+        break;
+      default:
+        break;
+    }
+
+    for (const key of Object.keys(node)) {
+      if (key === 'loc' || key === 'start' || key === 'end' || key === 'type') continue;
+      const val = node[key];
+      if (Array.isArray(val)) {
+        for (const item of val) {
+          if (item && typeof item === 'object' && 'type' in item) {
+            traverse(item);
+          }
+        }
+      } else if (val && typeof val === 'object' && 'type' in val) {
+        traverse(val);
+      }
+    }
+  }
+
+  traverse(fnNode);
+  return cyclomatic;
+}
+
 export function runMcpCodeAutopsy(code) {
   if (typeof code !== 'string' || !code.trim()) {
     return {
@@ -144,66 +206,76 @@ export function runMcpCodeAutopsy(code) {
   }
 
   const functions = [];
+  const registeredSpans = new Set();
   const deadLines = new Set();
+  let deadRangeCount = 0;
 
-  function calcCyclomatic(rootNode) {
-    let cyc = 1;
-    walk.simple(rootNode, {
-      IfStatement() { cyc++; },
-      ConditionalExpression() { cyc++; },
-      ForStatement() { cyc++; },
-      ForInStatement() { cyc++; },
-      ForOfStatement() { cyc++; },
-      WhileStatement() { cyc++; },
-      DoWhileStatement() { cyc++; },
-      CatchClause() { cyc++; },
-      SwitchCase(n) { if (n.test) cyc++; },
-      LogicalExpression(n) {
-        if (n.operator === '&&' || n.operator === '||' || n.operator === '??') cyc++;
-      },
+  function registerFn(fnNode, explicitName) {
+    const line = fnNode.loc?.start.line ?? 1;
+    const rawName = explicitName || fnNode.id?.name || `anon_L${line}`;
+    const key = `${rawName}@${line}:${fnNode.start ?? 0}`;
+    if (registeredSpans.has(key)) return;
+    registeredSpans.add(key);
+    functions.push({
+      name: rawName,
+      line,
+      cyclomatic: computeScopedCyclomatic(fnNode),
     });
-    return cyc;
+  }
+
+  function scanDeadList(stmts) {
+    let terminated = false;
+    let foundDeadInBlock = false;
+    for (const stmt of stmts) {
+      if (!terminated) {
+        if (UNCONDITIONAL_TERMINATORS.has(stmt.type)) terminated = true;
+      } else if (stmt.type !== 'FunctionDeclaration' && stmt.type !== 'EmptyStatement') {
+        foundDeadInBlock = true;
+        const s = stmt.loc?.start.line ?? 1;
+        const e = stmt.loc?.end.line ?? s;
+        for (let ln = s; ln <= e; ln++) deadLines.add(ln);
+      }
+    }
+    if (foundDeadInBlock) deadRangeCount++;
   }
 
   walk.simple(ast, {
     FunctionDeclaration(n) {
-      functions.push({
-        name: n.id?.name || `anon_L${n.loc?.start.line ?? 1}`,
-        line: n.loc?.start.line ?? 1,
-        cyclomatic: calcCyclomatic(n),
-      });
+      registerFn(n);
     },
     VariableDeclarator(n) {
       if (n.id?.name && n.init && (n.init.type === 'ArrowFunctionExpression' || n.init.type === 'FunctionExpression')) {
-        functions.push({
-          name: n.id.name,
-          line: n.loc?.start.line ?? 1,
-          cyclomatic: calcCyclomatic(n.init),
-        });
+        registerFn(n.init, n.id.name);
+      }
+    },
+    MethodDefinition(n) {
+      if (n.value) {
+        const name = n.key?.name || (n.key?.value !== undefined ? String(n.key.value) : 'method');
+        registerFn(n.value, name);
+      }
+    },
+    Property(n) {
+      if (n.value && (n.value.type === 'FunctionExpression' || n.value.type === 'ArrowFunctionExpression')) {
+        const name = n.key?.name || (n.key?.value !== undefined ? String(n.key.value) : 'prop_fn');
+        registerFn(n.value, name);
       }
     },
     BlockStatement(n) {
-      let ended = false;
-      for (const stmt of n.body) {
-        if (!ended) {
-          if (UNCONDITIONAL_TERMINATORS.has(stmt.type)) ended = true;
-        } else if (stmt.type !== 'FunctionDeclaration' && stmt.type !== 'EmptyStatement') {
-          const s = stmt.loc?.start.line ?? 1;
-          const e = stmt.loc?.end.line ?? s;
-          for (let ln = s; ln <= e; ln++) deadLines.add(ln);
-        }
-      }
+      scanDeadList(n.body || []);
+    },
+    SwitchCase(n) {
+      scanDeadList(n.consequent || []);
     },
   });
 
   if (functions.length === 0) {
-    functions.push({ name: 'module_entry', line: 1, cyclomatic: calcCyclomatic(ast) });
+    functions.push({ name: 'module_entry', line: 1, cyclomatic: computeScopedCyclomatic(ast) });
   }
 
   const maxCyclomatic = Math.max(...functions.map((f) => f.cyclomatic));
   const deadCodeLines = Array.from(deadLines).sort((a, b) => a - b);
   const entropy = shannonEntropy(functions.map((f) => f.cyclomatic));
-  const rawScore = 100 - Math.max(0, maxCyclomatic - 2) * 4 - (deadCodeLines.length > 0 ? 22 : 0);
+  const rawScore = 100 - Math.max(0, maxCyclomatic - 2) * 3.8 - deadRangeCount * 18;
   const vitalityScore = Math.max(4, Math.min(100, Math.round(rawScore)));
 
   const prescriptions = [];
@@ -246,15 +318,15 @@ export function runMcpChaosSimulation(scenarioId, enableResilienceWards) {
   let peakBacklog = 0;
   let breakerTrips = 0;
 
-  for (let step = 0; step < 120; step++) {
-    const batch = Math.round(cfg.ingress * (0.9 + rand() * 0.2));
+  for (let step = 0; step < 240; step++) {
+    const batch = Math.round(cfg.ingress * (0.88 + rand() * 0.24));
     totalReq += batch;
-    const inStorm = step >= 16 && step <= 102;
+    const inStorm = step >= 33 && step <= 206;
     if (inStorm) {
       if (wards) {
-        if (step === 18 || step === 54) breakerTrips++;
-        backlog = Math.max(0, backlog * 0.6 + 3);
-        failedReq += rand() < 0.02 ? 1 : 0;
+        if (step === 35 || step === 92) breakerTrips++;
+        backlog = Math.max(0, backlog * 0.55 + 2);
+        failedReq += rand() < 0.22 ? 1 : 0;
       } else {
         backlog = Math.min(2400, backlog * 0.9 + batch * cfg.fault * (cfg.retry - 0.6));
         const sat = Math.min(1, backlog / 400);
@@ -267,7 +339,7 @@ export function runMcpChaosSimulation(scenarioId, enableResilienceWards) {
   }
 
   const availabilityPct = Number((((totalReq - failedReq) / Math.max(1, totalReq)) * 100).toFixed(2));
-  const vitalityScore = Math.max(5, Math.min(100, Math.round(availabilityPct * 0.88 + (wards ? 10 : 0))));
+  const vitalityScore = Math.max(5, Math.min(100, Math.round(availabilityPct * 0.88 + (wards ? 12 : 0))));
 
   return {
     scenarioId: catalog[scenarioId] ? scenarioId : 'requiem-02-retry-apocalypse',
@@ -336,7 +408,10 @@ export function handleMcpToolCall(name, args = {}) {
     case 'galvanic_autopsy_code':
       return runMcpCodeAutopsy(String(args.code ?? ''));
     case 'galvanic_simulate_chaos':
-      return runMcpChaosSimulation(String(args.scenarioId ?? 'requiem-02-retry-apocalypse'), Boolean(args.enableResilienceWards));
+      return runMcpChaosSimulation(
+        String(args.scenarioId ?? 'requiem-02-retry-apocalypse'),
+        Boolean(args.enableResilienceWards),
+      );
     case 'galvanic_verify_kiro_specs':
       return runMcpVerifyKiroSpecs(args.workspaceRoot ? String(args.workspaceRoot) : defaultWorkspaceRoot);
     default:
@@ -360,7 +435,7 @@ export function handleJsonRpcMessage(msg) {
         result: {
           protocolVersion: '2024-11-05',
           capabilities: { tools: {} },
-          serverInfo: { name: 'galvanic-forensic-mcp', version: '1.0.0' },
+          serverInfo: { name: 'galvanic-forensic-mcp', version: '1.1.0' },
         },
       };
     }
@@ -395,12 +470,43 @@ export function handleJsonRpcMessage(msg) {
   }
 }
 
-const isDirectMain =
-  process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+/**
+ * Case-insensitive drive-letter & symlink-resilient entrypoint check on Windows/POSIX.
+ */
+function isExecutedDirectly() {
+  if (!process.argv[1]) return false;
+  const selfPath = fileURLToPath(import.meta.url);
+  try {
+    const argReal = fs.realpathSync(path.resolve(process.argv[1]));
+    const selfReal = fs.realpathSync(selfPath);
+    return process.platform === 'win32'
+      ? argReal.toLowerCase() === selfReal.toLowerCase()
+      : argReal === selfReal;
+  } catch {
+    const normArg = path.resolve(process.argv[1]).replace(/\\/g, '/');
+    const normSelf = path.resolve(selfPath).replace(/\\/g, '/');
+    return process.platform === 'win32'
+      ? normArg.toLowerCase() === normSelf.toLowerCase()
+      : normArg === normSelf;
+  }
+}
 
-if (isDirectMain) {
+if (isExecutedDirectly()) {
   let rawBuffer = '';
   let useHeaderFraming = false;
+
+  const dispatchNdjsonLine = (line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    try {
+      const reply = handleJsonRpcMessage(JSON.parse(trimmed));
+      if (reply) {
+        process.stdout.write(`${JSON.stringify(reply)}\n`);
+      }
+    } catch {
+      // Ignore non-JSON noise
+    }
+  };
 
   process.stdin.setEncoding('utf8');
   process.stdin.on('data', (chunk) => {
@@ -432,16 +538,16 @@ if (isDirectMain) {
       const lines = rawBuffer.split(/\r?\n/);
       rawBuffer = lines.pop() ?? '';
       for (const line of lines) {
-        if (!line.trim()) continue;
-        try {
-          const reply = handleJsonRpcMessage(JSON.parse(line));
-          if (reply) {
-            process.stdout.write(`${JSON.stringify(reply)}\n`);
-          }
-        } catch {
-          // Ignore malformed noise
-        }
+        dispatchNdjsonLine(line);
       }
+    }
+  });
+
+  // Flush trailing message when stdin closes without a trailing newline (e.g. single-shot piped echo)
+  process.stdin.on('end', () => {
+    if (!useHeaderFraming && rawBuffer.trim()) {
+      dispatchNdjsonLine(rawBuffer);
+      rawBuffer = '';
     }
   });
 }

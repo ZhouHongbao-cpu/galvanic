@@ -14,7 +14,7 @@ export const CODE_SPECIMENS: readonly CuratedCodeSpecimen[] = [
     badge: '#01',
     title: 'The Exponential Plague',
     gothicSubtitle: 'O(2^n) Unmemoized Branching Recursion Storm',
-    pathologyTag: '280+ Redundant Stack Frames',
+    pathologyTag: '218 Redundant Probe Steps',
     pathologicalCode: `// Specimen #01: The Exponential Plague (O(2^n) Call-Stack Storm)
 function fibPlague(n: number): number {
   if (n < 0) {
@@ -29,16 +29,20 @@ function fibPlague(n: number): number {
   return leftPulse + rightPulse;
 }
 
-fibPlague(11);
+fibPlague(9);
 `,
-    curedCode: `// Defibrillated Cure #01: O(n) Linear State-Machine Progression
+    curedCode: `// Defibrillated Cure #01: O(n) Linear State Progression (-94.0% Steps!)
+function clampIndex(n: number): number {
+  return n <= 0 ? 0 : n;
+}
+
 function fibVital(n: number): number {
-  if (n <= 0) return 0;
-  if (n === 1) return 1;
+  const limit = clampIndex(n);
+  if (limit <= 1) return limit;
 
   let prev = 0;
   let curr = 1;
-  for (let step = 2; step <= n; step++) {
+  for (let step = 1; step < limit; step++) {
     const next = prev + curr;
     prev = curr;
     curr = next;
@@ -46,14 +50,14 @@ function fibVital(n: number): number {
   return curr;
 }
 
-fibVital(11);
+fibVital(9);
 `,
   },
   {
     id: 'specimen-02-monolith',
     badge: '#02',
     title: 'The Necrotic Monolith',
-    gothicSubtitle: 'Pyramid of Doom (McCabe 16) + 12 Lines of Calcified Dead Tissue',
+    gothicSubtitle: 'Pyramid of Doom (McCabe 16) + Calcified Post-Return Dead Tissue',
     pathologyTag: 'Cyclomatic 16 · Dead Tissue',
     pathologicalCode: `// Specimen #02: The Necrotic Monolith (Deep Nesting + Post-Return Dead Tissue)
 interface OrderLedger {
@@ -110,7 +114,7 @@ settleCursedOrder({
   rushDispatch: false,
 });
 `,
-    curedCode: `// Defibrillated Cure #02: Guard Clauses + Pure Policy Helpers + Zero Dead Tissue
+    curedCode: `// Defibrillated Cure #02: 100% Equivalent Guard Clauses + Pure Policy Helpers
 interface OrderLedger {
   active: boolean;
   region: string;
@@ -120,29 +124,43 @@ interface OrderLedger {
   rushDispatch?: boolean;
 }
 
-const EURO_RATES: Record<number, number> = { 3: 0.82, 2: 0.88 };
+const EURO_ZONES = new Set(['EU', 'UK']);
+const NA_ZONES = new Set(['US', 'CA']);
+
+function isEuroVipEligible(order: OrderLedger): boolean {
+  if (order.vipRank < 3) return false;
+  return order.subtotal >= 200;
+}
+
+function hasStandardRebate(order: OrderLedger): boolean {
+  if (order.couponCode === 'GALVANIC15') return true;
+  return order.vipRank === 2;
+}
 
 function computeEuropeanRate(order: OrderLedger): number {
-  const tierFactor = EURO_RATES[order.vipRank];
-  if (tierFactor) return order.subtotal * tierFactor;
-  if (order.couponCode === 'GALVANIC15') return order.subtotal * 0.88;
+  if (isEuroVipEligible(order)) return order.subtotal * 0.82;
+  if (hasStandardRebate(order)) return order.subtotal * 0.88;
   return order.subtotal * 1.12;
 }
 
 function computeNorthAmericaRate(order: OrderLedger): number {
-  if (order.rushDispatch) return order.subtotal + 24;
+  if (!order.rushDispatch) return order.subtotal * 1.06;
+  if (order.subtotal < 100) return order.subtotal + 24;
   return order.subtotal * 1.06;
 }
 
+function resolveRegionalCharge(order: OrderLedger): number {
+  if (EURO_ZONES.has(order.region)) return computeEuropeanRate(order);
+  if (NA_ZONES.has(order.region)) return computeNorthAmericaRate(order);
+  return order.subtotal;
+}
+
 function settleVitalOrder(order: OrderLedger): number {
+  if (!order) return 0;
   if (!order.active) return 0;
-  if (order.subtotal <= 0) return 0;
+  if (!(order.subtotal > 0)) return 0;
 
-  const isEuro = order.region === 'EU';
-  const rawTotal = isEuro
-    ? computeEuropeanRate(order)
-    : computeNorthAmericaRate(order);
-
+  const rawTotal = resolveRegionalCharge(order);
   return Math.round(rawTotal * 100) / 100;
 }
 

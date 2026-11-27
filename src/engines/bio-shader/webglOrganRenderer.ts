@@ -17,12 +17,23 @@ export interface OrganRenderFrameParams {
   readonly timeSec: number;
   readonly agitation: number;
   readonly vitalityScore: number;
+  readonly compact?: boolean;
 }
 
 const MAX_RENDER_EDGES = 128;
 const MAX_RENDER_NODES = 64;
 const ARC_FLOATS_PER_VERT = 9;
 const NODE_FLOATS_PER_VERT = 12;
+
+// Module-static quad geometry — zero per-frame allocation (Steering Rule 1)
+const QUAD_CORNERS: ReadonlyArray<readonly [number, number]> = [
+  [-1, -1],
+  [1, -1],
+  [-1, 1],
+  [-1, 1],
+  [1, -1],
+  [1, 1],
+];
 
 function compileShader(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader | null {
   const shader = gl.createShader(type);
@@ -54,18 +65,38 @@ function linkProgram(gl: WebGL2RenderingContext, vsSrc: string, fsSrc: string): 
   return prog;
 }
 
-function healthColorRgba(health: OrganNode['healthClass'], isActive: boolean): [number, number, number, number] {
+function writeHealthColorRgba(
+  health: OrganNode['healthClass'],
+  isActive: boolean,
+  out: Float32Array,
+): void {
   const boost = isActive ? 0.16 : 0;
   switch (health) {
     case 'necrotic':
-      return [Math.min(1, 0.79 + boost), 0.165, 0.227, 1.0];
+      out[0] = Math.min(1, 0.79 + boost);
+      out[1] = 0.165;
+      out[2] = 0.227;
+      out[3] = 1.0;
+      break;
     case 'strained':
-      return [Math.min(1, 0.878 + boost), 0.624, 0.243, 1.0];
+      out[0] = Math.min(1, 0.878 + boost);
+      out[1] = 0.624;
+      out[2] = 0.243;
+      out[3] = 1.0;
+      break;
     case 'calcified':
-      return [0.38, 0.365, 0.34, 0.86];
+      out[0] = 0.38;
+      out[1] = 0.365;
+      out[2] = 0.34;
+      out[3] = 0.86;
+      break;
     case 'vital':
     default:
-      return [0.22, Math.min(1, 0.949 + boost), 0.761, 1.0];
+      out[0] = 0.22;
+      out[1] = Math.min(1, 0.949 + boost);
+      out[2] = 0.761;
+      out[3] = 1.0;
+      break;
   }
 }
 
@@ -81,8 +112,10 @@ export class WebGLOrganRenderer {
   private readonly arcVbo: WebGLBuffer;
   private readonly nodeVbo: WebGLBuffer;
 
+  // Pre-allocated typed buffers — zero per-frame GC churn
   private readonly arcData = new Float32Array(MAX_RENDER_EDGES * 6 * ARC_FLOATS_PER_VERT);
   private readonly nodeData = new Float32Array(MAX_RENDER_NODES * 6 * NODE_FLOATS_PER_VERT);
+  private readonly colorScratch = new Float32Array(4);
   private readonly nodeMap = new Map<string, OrganNode>();
 
   private constructor(
@@ -227,7 +260,7 @@ export class WebGLOrganRenderer {
         dst.id === params.activeNodeId ||
         src.id === params.activeNodeId;
       const energy = Math.min(1, (isEdgeActive ? 0.92 : edge.arcIntensity) + params.agitation * 0.2);
-      const halfWidth = 0.032 + energy * 0.028;
+      const halfWidth = 0.028 + energy * 0.024;
       const nx = (-dy / len) * halfWidth;
       const ny = (dx / len) * halfWidth;
 
@@ -257,38 +290,32 @@ export class WebGLOrganRenderer {
 
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     let nodeVertCount = 0;
-    const quadCorners: ReadonlyArray<[number, number]> = [
-      [-1, -1],
-      [1, -1],
-      [-1, 1],
-      [-1, 1],
-      [1, -1],
-      [1, 1],
-    ];
+    const scaleFactor = params.compact ? 0.8 : 1.0;
 
     for (let i = 0; i < nLimit; i++) {
       const node = params.nodes[i];
       const isSelected = node.id === params.activeNodeId || node.id === params.hoveredNodeId;
-      const [cr, cg, cb, ca] = healthColorRgba(node.healthClass, isSelected);
+      writeHealthColorRgba(node.healthClass, isSelected, this.colorScratch);
+      const baseScale = nLimit <= 3 ? 0.185 : nLimit <= 6 ? 0.145 : 0.118;
       const radius =
-        (nLimit <= 3 ? 0.21 : nLimit <= 6 ? 0.165 : 0.13) +
-        Math.min(0.055, node.complexityScore * 0.00055) +
-        (isSelected ? 0.022 : 0);
+        (baseScale + Math.min(0.045, node.complexityScore * 0.00045) + (isSelected ? 0.02 : 0)) *
+        scaleFactor;
       const pulse = Math.min(1, node.pulseEnergy + (isSelected ? 0.55 : 0.1));
       const tumor = Math.min(1, node.complexityScore / 100);
       const isCalcified = node.healthClass === 'calcified' ? 1 : 0;
 
       let ptr = nodeVertCount * NODE_FLOATS_PER_VERT;
-      for (const [lx, ly] of quadCorners) {
+      for (let c = 0; c < 6; c++) {
+        const corner = QUAD_CORNERS[c];
         this.nodeData[ptr] = node.x;
         this.nodeData[ptr + 1] = node.y;
-        this.nodeData[ptr + 2] = lx;
-        this.nodeData[ptr + 3] = ly;
+        this.nodeData[ptr + 2] = corner[0];
+        this.nodeData[ptr + 3] = corner[1];
         this.nodeData[ptr + 4] = radius;
-        this.nodeData[ptr + 5] = cr;
-        this.nodeData[ptr + 6] = cg;
-        this.nodeData[ptr + 7] = cb;
-        this.nodeData[ptr + 8] = ca;
+        this.nodeData[ptr + 5] = this.colorScratch[0];
+        this.nodeData[ptr + 6] = this.colorScratch[1];
+        this.nodeData[ptr + 7] = this.colorScratch[2];
+        this.nodeData[ptr + 8] = this.colorScratch[3];
         this.nodeData[ptr + 9] = pulse;
         this.nodeData[ptr + 10] = tumor;
         this.nodeData[ptr + 11] = isCalcified;

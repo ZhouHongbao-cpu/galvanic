@@ -3,7 +3,10 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { App } from '../../src/App';
 import { CODE_SPECIMENS } from '../../src/specimens/codeSpecimens';
 import { CHAOS_SCENARIOS } from '../../src/specimens/chaosScenarios';
-import { generateAutopsyCertificateSvg } from '../../src/exporter/autopsyCertificateExporter';
+import {
+  generateAutopsyCertificateSvg,
+  triggerCertificatePngDownload,
+} from '../../src/exporter/autopsyCertificateExporter';
 import { runVivisectorAutopsySync } from '../../src/engines/ast-vivisector/sandboxRunner';
 import { handleJsonRpcMessage, runMcpVerifyKiroSpecs } from '../../mcp-server/index.mjs';
 
@@ -34,14 +37,19 @@ describe('GALVANIC Studio End-to-End Unit & Integration Suite', () => {
     expect(toolsReply?.result?.tools).toHaveLength(3);
   });
 
-  it('generates valid SVG forensic autopsy certificates', () => {
+  it('generates valid SVG and 2x Retina PNG forensic autopsy certificates with synaptic edges', async () => {
     const session = runVivisectorAutopsySync(CODE_SPECIMENS[1].pathologicalCode, {
       title: CODE_SPECIMENS[1].title,
     });
     const svg = generateAutopsyCertificateSvg(session);
     expect(svg).toContain('<svg');
+    expect(svg).toContain('<line id="edge-0"');
     expect(svg).toContain('GALVANIC · ROYAL COLLEGE OF SOFTWARE FORENSICS');
     expect(svg).toContain(CODE_SPECIMENS[1].title);
+
+    const pngMeta = await triggerCertificatePngDownload(session);
+    expect(pngMeta.width).toBe(1800);
+    expect(pngMeta.height).toBe(1040);
   });
 
   it('renders GALVANIC studio and switches between Code Vivisector, Surgical Diff, and Chaos Requiem', () => {

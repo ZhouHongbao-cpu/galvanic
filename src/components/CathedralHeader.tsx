@@ -1,5 +1,5 @@
 import React from 'react';
-import { Activity, FileBadge2, Link2, Radio, Volume2, VolumeX } from 'lucide-react';
+import { Activity, FileBadge2, ImageDown, Link2, Radio, Volume2, VolumeX } from 'lucide-react';
 import type { ApplicationDomain } from '../chimera-core/types';
 
 export interface CathedralHeaderProps {
@@ -10,7 +10,8 @@ export interface CathedralHeaderProps {
   readonly onToggleMute: () => void;
   readonly onChangeVolume: (val: number) => void;
   readonly onCopyPermalink: () => void;
-  readonly onExportCertificate: () => void;
+  readonly onExportCertificateSvg: () => void;
+  readonly onExportCertificatePng: () => void;
 }
 
 export const CathedralHeader: React.FC<CathedralHeaderProps> = ({
@@ -21,7 +22,8 @@ export const CathedralHeader: React.FC<CathedralHeaderProps> = ({
   onToggleMute,
   onChangeVolume,
   onCopyPermalink,
-  onExportCertificate,
+  onExportCertificateSvg,
+  onExportCertificatePng,
 }) => {
   return (
     <header className="cathedral-header">
@@ -92,12 +94,23 @@ export const CathedralHeader: React.FC<CathedralHeaderProps> = ({
         <button
           type="button"
           className="brass-icon-btn"
-          onClick={onExportCertificate}
-          title="Download Victorian SVG Forensic Certificate"
+          onClick={onExportCertificateSvg}
+          title="Download Vector SVG Forensic Certificate"
           data-testid="btn-export-cert"
         >
           <FileBadge2 size={14} />
-          <span>Certificate</span>
+          <span>SVG Cert</span>
+        </button>
+
+        <button
+          type="button"
+          className="brass-icon-btn"
+          onClick={onExportCertificatePng}
+          title="Download 2x Retina PNG Forensic Certificate"
+          data-testid="btn-export-png"
+        >
+          <ImageDown size={14} />
+          <span>PNG 2x</span>
         </button>
       </div>
     </header>

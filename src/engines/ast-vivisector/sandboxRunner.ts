@@ -14,6 +14,7 @@ import { analyzeSourceStatic } from './staticAutopsy';
 import { instrumentProgramAst } from './astInstrumenter';
 import {
   executeInstrumentedInHermeticScope,
+  executeInstrumentedInHermeticScopeAsync,
   type WorkerRunRequest,
   type WorkerRunResponse,
 } from './sandbox.worker';
@@ -190,14 +191,19 @@ export async function runVivisectorAutopsyAsync(
     return runVivisectorAutopsySync(sourceCode, options);
   }
 
-  // Use real Web Worker in browser environments; fall back cleanly in jsdom/Node
   const supportsWorker = typeof Worker !== 'undefined' && typeof window !== 'undefined';
-  if (!supportsWorker) {
-    return runVivisectorAutopsySync(sourceCode, options);
-  }
-
   const instrumented = instrumentProgramAst(staticRes.ast, options.explicitInvocation);
   const runId = ++globalRunCounter;
+
+  if (!supportsWorker) {
+    const asyncExec = await executeInstrumentedInHermeticScopeAsync(
+      runId,
+      instrumented.runnableScript,
+      maxSteps,
+      timeoutMs,
+    );
+    return assembleSessionFromExecution(title, staticRes, asyncExec);
+  }
 
   return new Promise<ChimeraAutopsySession>((resolve) => {
     let settled = false;
@@ -206,7 +212,9 @@ export async function runVivisectorAutopsyAsync(
     try {
       worker = new Worker(new URL('./sandbox.worker.ts', import.meta.url), { type: 'module' });
     } catch {
-      resolve(runVivisectorAutopsySync(sourceCode, options));
+      void executeInstrumentedInHermeticScopeAsync(runId, instrumented.runnableScript, maxSteps, timeoutMs).then(
+        (res) => resolve(assembleSessionFromExecution(title, staticRes, res)),
+      );
       return;
     }
 
@@ -246,18 +254,14 @@ export async function runVivisectorAutopsyAsync(
       resolve(assembleSessionFromExecution(title, staticRes, ev.data));
     };
 
-    worker.onerror = (err) => {
+    worker.onerror = () => {
       if (settled) return;
       settled = true;
       window.clearTimeout(timer);
       worker?.terminate();
-      // Fallback to hermetic scope if Worker script bundle fails to load in unusual preview context
-      if (!err.message) {
-        resolve(runVivisectorAutopsySync(sourceCode, options));
-        return;
-      }
-      const fallback = runVivisectorAutopsySync(sourceCode, options);
-      resolve(fallback);
+      void executeInstrumentedInHermeticScopeAsync(runId, instrumented.runnableScript, maxSteps, timeoutMs).then(
+        (res) => resolve(assembleSessionFromExecution(title, staticRes, res)),
+      );
     };
 
     const req: WorkerRunRequest = {
