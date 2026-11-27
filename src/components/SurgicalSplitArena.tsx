@@ -7,6 +7,7 @@ export interface SurgicalSplitArenaProps {
   readonly cursorRatio: number;
   readonly onSelectNode?: (node: OrganNode) => void;
   readonly onChangeCureCode?: (nextCure: string) => void;
+  readonly onResetCureCode?: () => void;
 }
 
 function pickFrameByRatio(frames: readonly TelemetryFrame[], ratio: number): TelemetryFrame | null {
@@ -20,6 +21,7 @@ export const SurgicalSplitArena: React.FC<SurgicalSplitArenaProps> = ({
   cursorRatio,
   onSelectNode,
   onChangeCureCode,
+  onResetCureCode,
 }) => {
   const [showCuredSource, setShowCuredSource] = useState(false);
   const leftFrame = pickFrameByRatio(comparison.pathological.frames, cursorRatio);
@@ -156,10 +158,23 @@ export const SurgicalSplitArena: React.FC<SurgicalSplitArenaProps> = ({
 
       {showCuredSource ? (
         <div style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: 12, background: '#080A10', minHeight: 0 }}>
-          <div className="brass-micro-label" style={{ marginBottom: 6 }}>
-            {isCodeDomain
-              ? 'LIVE EDITABLE DEFIBRILLATED CURE SOURCE (MODIFIES RIGHT CHAMBER IN REAL TIME)'
-              : 'ARCHITECTURAL CONTAINMENT PRESCRIPTION'}
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+            <span className="brass-micro-label">
+              {isCodeDomain
+                ? 'LIVE EDITABLE DEFIBRILLATED CURE SOURCE (MODIFIES RIGHT CHAMBER IN REAL TIME)'
+                : 'ARCHITECTURAL CONTAINMENT PRESCRIPTION'}
+            </span>
+            {isCodeDomain && onResetCureCode && (
+              <button
+                type="button"
+                className="micro-tab"
+                onClick={onResetCureCode}
+                data-testid="btn-reset-cure"
+                title="Restore Default Refactored Cure"
+              >
+                RESET CURE
+              </button>
+            )}
           </div>
           {isCodeDomain && onChangeCureCode ? (
             <textarea

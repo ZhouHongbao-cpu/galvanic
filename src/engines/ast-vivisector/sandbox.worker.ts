@@ -37,18 +37,37 @@ export function isThenable(val: unknown): val is PromiseLike<unknown> {
   );
 }
 
+const MAX_OUTPUT_CHARS = 600;
+
+function truncateOutputString(str: string): string {
+  if (str.length <= MAX_OUTPUT_CHARS) return str;
+  return `${str.slice(0, MAX_OUTPUT_CHARS)}… [truncated, total ${str.length} chars]`;
+}
+
 export function safeFormatValue(val: unknown): string {
   if (val === undefined) return 'undefined';
   if (typeof val === 'number' && Object.is(val, -0)) return '-0';
   if (typeof val === 'number' || typeof val === 'boolean' || val === null) return String(val);
-  if (typeof val === 'string') return JSON.stringify(val);
-  if (isThenable(val)) return '[Async Promise — awaiting resolution]';
-  if (val instanceof Map) return `Map(${val.size}) ${JSON.stringify(Array.from(val.entries()))}`;
-  if (val instanceof Set) return `Set(${val.size}) ${JSON.stringify(Array.from(val.values()))}`;
-  try {
+  if (typeof val === 'string') {
+    if (val.length > MAX_OUTPUT_CHARS) {
+      const headJson = JSON.stringify(val.slice(0, MAX_OUTPUT_CHARS));
+      return `${headJson.slice(0, -1)}"… [truncated, total ${val.length} chars]`;
+    }
     return JSON.stringify(val);
+  }
+  if (isThenable(val)) return '[Async Promise — awaiting resolution]';
+  if (val instanceof Map) {
+    return truncateOutputString(`Map(${val.size}) ${JSON.stringify(Array.from(val.entries()))}`);
+  }
+  if (val instanceof Set) {
+    return truncateOutputString(`Set(${val.size}) ${JSON.stringify(Array.from(val.values()))}`);
+  }
+  try {
+    const serialized = JSON.stringify(val);
+    if (serialized === undefined) return String(val);
+    return truncateOutputString(serialized);
   } catch {
-    return String(val);
+    return truncateOutputString(String(val));
   }
 }
 
@@ -56,6 +75,7 @@ function createHermeticHarness(maxSteps: number) {
   const frames: TelemetryFrame[] = [];
   const logs: string[] = [];
   const callStack: string[] = [];
+  let lastActiveNodeId = 'fn_module_script_L1';
   let stepCounter = 0;
   let peakStackDepth = 0;
   let rollingLoopHeat = 0;
@@ -66,6 +86,7 @@ function createHermeticHarness(maxSteps: number) {
 
   const __g_probe = (nodeId: string, eventKind: TelemetryEventKind, line: number): void => {
     stepCounter++;
+    lastActiveNodeId = nodeId;
     if (eventKind === 'ENTER_NODE') {
       callStack.push(nodeId);
       if (callStack.length > peakStackDepth) {
@@ -104,6 +125,7 @@ function createHermeticHarness(maxSteps: number) {
 
   const __g_loop = (nodeId: string, line: number): void => {
     stepCounter++;
+    lastActiveNodeId = nodeId;
     rollingLoopHeat = Math.min(1, rollingLoopHeat * 0.92 + 0.16);
     if (stepCounter > maxSteps) {
       throw new GalvanicWatchdogHaltedError(nodeId, line, maxSteps);
@@ -154,7 +176,7 @@ function createHermeticHarness(maxSteps: number) {
       frames.push({
         stepIndex: stepCounter,
         timestampMs: nowMs(),
-        activeNodeId: callStack[callStack.length - 1] ?? 'fn_root',
+        activeNodeId: callStack[callStack.length - 1] ?? lastActiveNodeId,
         eventKind: 'FATAL_SEIZURE',
         stackDepth: Math.max(peakStackDepth, 64),
         loopHeat: 1,
@@ -167,7 +189,7 @@ function createHermeticHarness(maxSteps: number) {
     frames.push({
       stepIndex: stepCounter,
       timestampMs: nowMs(),
-      activeNodeId: callStack[callStack.length - 1] ?? 'fn_root',
+      activeNodeId: callStack[callStack.length - 1] ?? lastActiveNodeId,
       eventKind: 'FATAL_SEIZURE',
       stackDepth: Math.max(1, callStack.length),
       loopHeat: Number(rollingLoopHeat.toFixed(3)),

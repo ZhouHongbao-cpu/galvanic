@@ -175,5 +175,20 @@ describe('Kiro Spec 3 — Chaos Requiem & MCP Server Correctness Properties', ()
     expect(replies[0].result.serverInfo.name).toBe('galvanic-forensic-mcp');
     expect(replies[1].result.tools).toHaveLength(3);
     expect(replies[2].result.content[0].text).toContain('"deadCodeLines"');
+
+    // R2-P1-4: Prove 100% zero split-brain between Frontend Chaos Simulator & MCP across all 6 scenario*ward combinations!
+    for (const sc of CHAOS_SCENARIOS) {
+      for (const enableWards of [false, true]) {
+        const feOut = simulateChaosRequiem(sc, { enableResilienceWards: enableWards });
+        const mcpOut = handleMcpToolCall('galvanic_simulate_chaos', {
+          scenarioId: sc.id,
+          enableResilienceWards: enableWards,
+        });
+        expect(mcpOut.availabilityPct).toBe(feOut.availabilityPct);
+        expect(mcpOut.circuitBreakerTrips).toBe(feOut.circuitTripCount);
+        expect(mcpOut.peakQueueBacklog).toBe(feOut.peakQueueBacklog);
+        expect(mcpOut.failedRequests).toBe(feOut.totalUpstreamFailures);
+      }
+    }
   });
 });

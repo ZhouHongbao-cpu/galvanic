@@ -506,6 +506,9 @@ export const App: React.FC = () => {
                     ? (nextCure) => setCustomCureOverride(nextCure)
                     : undefined
                 }
+                onResetCureCode={
+                  domain === 'vivisector' ? () => setCustomCureOverride(undefined) : undefined
+                }
               />
             ) : (
               <OrganViewport

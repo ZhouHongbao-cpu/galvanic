@@ -39,6 +39,55 @@ export interface InstrumentedBundle {
   readonly hasTopLevelInvocation: boolean;
 }
 
+function extractBoundIdentifiers(pattern: MutableAstNode | null | undefined): string[] {
+  if (!pattern || typeof pattern !== 'object') return [];
+  if (pattern.type === 'Identifier' && typeof (pattern as { name?: unknown }).name === 'string') {
+    return [(pattern as unknown as { name: string }).name];
+  }
+  if (pattern.type === 'ArrayPattern') {
+    const els = (pattern as unknown as { elements?: Array<MutableAstNode | null> }).elements ?? [];
+    const names: string[] = [];
+    for (const el of els) {
+      if (el) names.push(...extractBoundIdentifiers(el));
+    }
+    return names;
+  }
+  if (pattern.type === 'ObjectPattern') {
+    const props = (pattern as unknown as { properties?: MutableAstNode[] }).properties ?? [];
+    const names: string[] = [];
+    for (const p of props) {
+      if (p.type === 'RestElement') {
+        names.push(...extractBoundIdentifiers(p.argument as MutableAstNode));
+      } else {
+        names.push(...extractBoundIdentifiers(p.value as MutableAstNode));
+      }
+    }
+    return names;
+  }
+  if (pattern.type === 'AssignmentPattern') {
+    return extractBoundIdentifiers((pattern as unknown as { left?: MutableAstNode }).left);
+  }
+  if (pattern.type === 'RestElement') {
+    return extractBoundIdentifiers((pattern as unknown as { argument?: MutableAstNode }).argument);
+  }
+  return [];
+}
+
+function buildTrailingVarReturnStmt(varDeclStmt: MutableAstNode): MutableAstNode | null {
+  if (varDeclStmt.type !== 'VariableDeclaration' || !Array.isArray(varDeclStmt.declarations)) {
+    return null;
+  }
+  const names: string[] = [];
+  for (const decl of varDeclStmt.declarations) {
+    names.push(...extractBoundIdentifiers(decl.id as unknown as MutableAstNode));
+  }
+  if (names.length === 0) return null;
+  if (names.length === 1) {
+    return parseHelperStmt(`return ${names[0]};`);
+  }
+  return parseHelperStmt(`return ({ ${names.join(', ')} });`);
+}
+
 function parseHelperStmt(code: string): MutableAstNode {
   const prog = acorn.parse(code, {
     ecmaVersion: 'latest',
@@ -270,7 +319,7 @@ export function instrumentProgramAst(
   function visitFunctionNode(
     fnNode: MutableAstNode,
     hintedName?: string,
-    isClassConstructor = false,
+    _isClassConstructor = false,
   ): void {
     const line = fnNode.loc?.start.line ?? 1;
     const rawName = fnNode.id?.name || hintedName || `anon_L${line}`;
@@ -290,15 +339,8 @@ export function instrumentProgramAst(
 
     const currentBody = fnNode.body as MutableAstNode;
 
-    // Preserve generator functions or derived class constructors containing super() without breaking bindings
-    if (fnNode.generator === true || isClassConstructor) {
-      if (currentBody && currentBody.type === 'BlockStatement' && Array.isArray(currentBody.body)) {
-        currentBody.body.unshift(enterStmt);
-        currentBody.body.push(exitStmt);
-      }
-      return;
-    }
-
+    // Wrap ALL function forms (including generators & constructors) in try/finally
+    // so early `return`, `throw`, or iterator `.return()` always emits balanced EXIT_NODE!
     let innerStatements: MutableAstNode[];
     if (fnNode.expression === true || currentBody.type !== 'BlockStatement') {
       fnNode.expression = false;
@@ -350,12 +392,9 @@ export function instrumentProgramAst(
         type: 'ReturnStatement',
         argument: last.expression as MutableAstNode,
       };
-    } else if (last.type === 'VariableDeclaration' && Array.isArray(last.declarations) && last.declarations.length > 0) {
-      // Capture `const ans = doubleIt(21);` so evaluation output returns 42 instead of undefined!
-      const lastDecl = last.declarations[last.declarations.length - 1];
-      if (lastDecl.id?.type === 'Identifier' && lastDecl.id.name) {
-        bodyArr.push(parseHelperStmt(`return ${lastDecl.id.name};`));
-      }
+    } else if (last.type === 'VariableDeclaration') {
+      const retStmt = buildTrailingVarReturnStmt(last);
+      if (retStmt) bodyArr.push(retStmt);
     }
   } else if (normalized.lastNamedFn) {
     const defaultArgs = buildHeuristicArgs(normalized.lastNamedFn.paramCount);
@@ -367,16 +406,8 @@ export function instrumentProgramAst(
     bodyArr.push(parseHelperStmt(`__g_probe("fn_module_script_L1", "EXIT_NODE", 1);`));
     if (bodyArr.length >= 2) {
       const penultimate = bodyArr[bodyArr.length - 2];
-      if (
-        penultimate.type === 'VariableDeclaration' &&
-        Array.isArray(penultimate.declarations) &&
-        penultimate.declarations.length > 0
-      ) {
-        const lastDecl = penultimate.declarations[penultimate.declarations.length - 1];
-        if (lastDecl.id?.type === 'Identifier' && lastDecl.id.name) {
-          bodyArr.push(parseHelperStmt(`return ${lastDecl.id.name};`));
-        }
-      }
+      const retStmt = buildTrailingVarReturnStmt(penultimate);
+      if (retStmt) bodyArr.push(retStmt);
     }
   }
 

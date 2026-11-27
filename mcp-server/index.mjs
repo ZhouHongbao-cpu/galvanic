@@ -302,55 +302,242 @@ export function runMcpCodeAutopsy(code) {
   };
 }
 
+const CHAOS_SCENARIO_CATALOG = {
+  'requiem-01-stampede': {
+    id: 'requiem-01-stampede',
+    faultPattern: 'cache-stampede',
+    defaultSeed: 20261031,
+    defaultFaultIntensity: 0.88,
+    defaultRetryCount: 3,
+    ingressQps: 2400,
+    nodes: [
+      { id: 'edge_gw', kind: 'gateway', capacityQps: 3200 },
+      { id: 'ward_svc', kind: 'service', capacityQps: 3000 },
+      { id: 'catalog_svc', kind: 'service', capacityQps: 2600 },
+      { id: 'redis_relic', kind: 'cache', capacityQps: 5000, isFaultTarget: true },
+      { id: 'ledger_db', kind: 'database', capacityQps: 420 },
+    ],
+    wardAdvice:
+      'Enable Singleflight Request Coalescing + Stale-While-Revalidate so exactly 1 leader coroutine rebuilds the expired cache entry while peers serve warm stale snapshots.',
+  },
+  'requiem-02-retry-apocalypse': {
+    id: 'requiem-02-retry-apocalypse',
+    faultPattern: 'cascading-retry',
+    defaultSeed: 18180101,
+    defaultFaultIntensity: 0.85,
+    defaultRetryCount: 3,
+    ingressQps: 1800,
+    nodes: [
+      { id: 'api_ingress', kind: 'gateway', capacityQps: 2500 },
+      { id: 'checkout_orc', kind: 'service', capacityQps: 2000 },
+      { id: 'fraud_oracle', kind: 'service', capacityQps: 480, isFaultTarget: true },
+      { id: 'payment_vault', kind: 'database', capacityQps: 1900 },
+      { id: 'audit_bus', kind: 'queue', capacityQps: 3400 },
+    ],
+    wardAdvice:
+      'Engage Three-State Adaptive Circuit Breaker (40% error threshold -> OPEN fast-fail heuristic scoring) + Thread-Pool Bulkhead isolation.',
+  },
+  'requiem-03-poison-flood': {
+    id: 'requiem-03-poison-flood',
+    faultPattern: 'poison-backpressure',
+    defaultSeed: 18970526,
+    defaultFaultIntensity: 0.84,
+    defaultRetryCount: 4,
+    ingressQps: 2100,
+    nodes: [
+      { id: 'hook_gw', kind: 'gateway', capacityQps: 2800 },
+      { id: 'event_broker', kind: 'queue', capacityQps: 2200, isFaultTarget: true },
+      { id: 'worker_guild_a', kind: 'service', capacityQps: 1100 },
+      { id: 'worker_guild_b', kind: 'service', capacityQps: 1100 },
+      { id: 'dlq_crypt', kind: 'database', capacityQps: 1600, isQuarantineVault: true },
+    ],
+    wardAdvice:
+      'Enable Poison Quarantine Policy (maxDeliveryAttempts = 2 -> route directly to Dead-Letter Crypt) paired with Token-Bucket backpressure.',
+  },
+};
+
+/**
+ * Exact 240-step 3-branch discrete queueing & three-state circuit breaker state machine
+ * — 100% bit-identical to src/engines/chaos-requiem/chaosSimulator.ts!
+ */
 export function runMcpChaosSimulation(scenarioId, enableResilienceWards) {
-  const catalog = {
-    'requiem-01-stampede': { seed: 20261031, ingress: 120, retry: 3, fault: 0.88, wardAdvice: 'Enable Singleflight coalescing + Stale-While-Revalidate.' },
-    'requiem-02-retry-apocalypse': { seed: 18180101, ingress: 90, retry: 3, fault: 0.85, wardAdvice: 'Engage Three-State Circuit Breaker + Thread-Pool Bulkhead.' },
-    'requiem-03-poison-flood': { seed: 18970526, ingress: 105, retry: 4, fault: 0.84, wardAdvice: 'Quarantine poison payloads into Dead-Letter Crypt after 2 retries.' },
-  };
-  const cfg = catalog[scenarioId] || catalog['requiem-02-retry-apocalypse'];
-  const rand = mulberry32(cfg.seed);
+  const scenario =
+    CHAOS_SCENARIO_CATALOG[scenarioId] || CHAOS_SCENARIO_CATALOG['requiem-02-retry-apocalypse'];
+  const rand = mulberry32(scenario.defaultSeed);
+  const faultIntensity = scenario.defaultFaultIntensity;
+  const retryCount = scenario.defaultRetryCount;
   const wards = Boolean(enableResilienceWards);
+  const totalSteps = 240;
 
-  let totalReq = 0;
-  let failedReq = 0;
-  let backlog = 0;
-  let peakBacklog = 0;
-  let breakerTrips = 0;
-
-  for (let step = 0; step < 240; step++) {
-    const batch = Math.round(cfg.ingress * (0.88 + rand() * 0.24));
-    totalReq += batch;
-    const inStorm = step >= 33 && step <= 206;
-    if (inStorm) {
-      if (wards) {
-        if (step === 35 || step === 92) breakerTrips++;
-        backlog = Math.max(0, backlog * 0.55 + 2);
-        failedReq += rand() < 0.22 ? 1 : 0;
-      } else {
-        backlog = Math.min(2400, backlog * 0.9 + batch * cfg.fault * (cfg.retry - 0.6));
-        const sat = Math.min(1, backlog / 400);
-        failedReq += Math.round(batch * Math.min(0.95, cfg.fault * (0.48 + 0.47 * sat)));
-      }
-    } else {
-      backlog = Math.max(0, backlog * 0.55);
-    }
-    if (backlog > peakBacklog) peakBacklog = Math.round(backlog);
+  const runtimes = new Map();
+  for (const nb of scenario.nodes) {
+    runtimes.set(nb.id, {
+      blueprint: nb,
+      backlog: 0,
+      peakBacklog: 0,
+      errorRateEma: 0,
+      circuit: 'CLOSED',
+      cooldownRemaining: 0,
+    });
   }
 
-  const availabilityPct = Number((((totalReq - failedReq) / Math.max(1, totalReq)) * 100).toFixed(2));
-  const vitalityScore = Math.max(5, Math.min(100, Math.round(availabilityPct * 0.88 + (wards ? 12 : 0))));
+  const findTargetRt = () => {
+    for (const rt of runtimes.values()) {
+      if (rt.blueprint.isFaultTarget) return rt;
+    }
+    return runtimes.values().next().value;
+  };
+
+  let totalRequests = 0;
+  let totalUpstreamFailures = 0;
+  let circuitTripCount = 0;
+  let globalPeakBacklog = 0;
+
+  const faultStartStep = Math.floor(totalSteps * 0.14);
+  const faultEndStep = Math.floor(totalSteps * 0.86);
+
+  for (let step = 0; step < totalSteps; step++) {
+    const jitter = 0.88 + rand() * 0.24;
+    const incomingBatch = Math.max(10, Math.round((scenario.ingressQps / 20) * jitter));
+    totalRequests += incomingBatch;
+
+    const inFaultWindow = step >= faultStartStep && step <= faultEndStep;
+    const effectiveFault = inFaultWindow ? faultIntensity : faultIntensity * 0.05;
+    let stepFailedRequests = 0;
+
+    for (const rt of runtimes.values()) {
+      if (rt.blueprint.isFaultTarget && inFaultWindow && wards) {
+        if (rt.circuit === 'OPEN') {
+          rt.cooldownRemaining--;
+          if (rt.cooldownRemaining <= 0) rt.circuit = 'HALF_OPEN';
+        } else if (rt.circuit === 'HALF_OPEN') {
+          const probeFailProb = effectiveFault * 0.35;
+          if (rand() < probeFailProb) {
+            rt.circuit = 'OPEN';
+            rt.cooldownRemaining = 14;
+            circuitTripCount++;
+          } else {
+            rt.circuit = 'CLOSED';
+            rt.errorRateEma *= 0.4;
+          }
+        } else if (rt.errorRateEma > 0.4) {
+          rt.circuit = 'OPEN';
+          rt.cooldownRemaining = 16;
+          circuitTripCount++;
+        }
+      }
+    }
+
+    if (scenario.faultPattern === 'cache-stampede') {
+      const cacheRt = findTargetRt();
+      const dbRt =
+        Array.from(runtimes.values()).find((r) => r.blueprint.kind === 'database') ?? cacheRt;
+      if (inFaultWindow && effectiveFault > 0.1) {
+        if (wards) {
+          dbRt.backlog = Math.max(0, dbRt.backlog * 0.65 + 1);
+          cacheRt.errorRateEma = cacheRt.errorRateEma * 0.8 + 0.015;
+          stepFailedRequests = rand() < 0.3 * effectiveFault ? 1 : 0;
+        } else {
+          const amplifiedDbLoad = incomingBatch * (1 + (retryCount - 1) * effectiveFault);
+          const dbStepCapacity = Math.max(8, dbRt.blueprint.capacityQps / 20);
+          dbRt.backlog = Math.min(2500, dbRt.backlog * 0.88 + Math.max(0, amplifiedDbLoad - dbStepCapacity));
+          const overloadRatio = Math.min(1, dbRt.backlog / (dbStepCapacity * 6));
+          const dropFraction = Math.min(0.96, effectiveFault * (0.45 + 0.52 * overloadRatio));
+          stepFailedRequests = Math.round(incomingBatch * dropFraction);
+          dbRt.errorRateEma = dbRt.errorRateEma * 0.7 + dropFraction * 0.3;
+          cacheRt.errorRateEma = dbRt.errorRateEma;
+        }
+      } else {
+        dbRt.backlog = Math.max(0, dbRt.backlog * 0.55);
+      }
+    } else if (scenario.faultPattern === 'cascading-retry') {
+      const targetRt = findTargetRt();
+      const ingressRt = runtimes.get(scenario.nodes[0].id);
+      if (inFaultWindow && effectiveFault > 0.1) {
+        if (wards && (targetRt.circuit === 'OPEN' || targetRt.errorRateEma > 0.4)) {
+          targetRt.backlog = Math.max(0, targetRt.backlog * 0.5);
+          ingressRt.backlog = Math.max(0, ingressRt.backlog * 0.6);
+          stepFailedRequests = rand() < 0.21 * effectiveFault ? 1 : 0;
+        } else if (wards) {
+          targetRt.errorRateEma = targetRt.errorRateEma * 0.2 + effectiveFault * 0.85;
+          targetRt.backlog = Math.min(80, targetRt.backlog + incomingBatch * 0.1);
+          stepFailedRequests = Math.max(1, Math.round(incomingBatch * effectiveFault * 0.012));
+        } else {
+          const amplifiedCalls = incomingBatch * (1 + retryCount * effectiveFault);
+          const cap = Math.max(10, targetRt.blueprint.capacityQps / 20);
+          targetRt.backlog = Math.min(3000, targetRt.backlog * 0.9 + Math.max(0, amplifiedCalls - cap));
+          ingressRt.backlog = Math.min(2400, ingressRt.backlog * 0.88 + targetRt.backlog * 0.42);
+          const saturation = Math.min(1, targetRt.backlog / (cap * 5));
+          const failRate = Math.min(0.97, effectiveFault * (0.48 + 0.49 * saturation));
+          targetRt.errorRateEma = failRate;
+          ingressRt.errorRateEma = failRate * 0.9;
+          stepFailedRequests = Math.round(incomingBatch * failRate);
+        }
+      } else {
+        targetRt.backlog = Math.max(0, targetRt.backlog * 0.55);
+        ingressRt.backlog = Math.max(0, ingressRt.backlog * 0.55);
+      }
+    } else {
+      const queueRt = findTargetRt();
+      const dlqRt =
+        Array.from(runtimes.values()).find((r) => r.blueprint.isQuarantineVault) ?? queueRt;
+      if (inFaultWindow && effectiveFault > 0.1) {
+        if (wards) {
+          dlqRt.backlog = Math.min(80, dlqRt.backlog * 0.9 + 2);
+          queueRt.backlog = Math.max(0, queueRt.backlog * 0.65 + incomingBatch * 0.04);
+          queueRt.errorRateEma = 0.015 * effectiveFault;
+          stepFailedRequests = rand() < 0.28 * effectiveFault ? 1 : 0;
+        } else {
+          const blockedConsumers = incomingBatch * (0.55 + 0.45 * effectiveFault) * (retryCount * 0.5);
+          queueRt.backlog = Math.min(3200, queueRt.backlog * 0.93 + blockedConsumers);
+          const memPressure = Math.min(1, queueRt.backlog / 900);
+          const failRate = Math.min(0.95, effectiveFault * (0.42 + 0.53 * memPressure));
+          queueRt.errorRateEma = failRate;
+          stepFailedRequests = Math.round(incomingBatch * failRate);
+        }
+      } else {
+        queueRt.backlog = Math.max(0, queueRt.backlog * 0.6);
+      }
+    }
+
+    totalUpstreamFailures += Math.min(incomingBatch, stepFailedRequests);
+
+    for (const rt of runtimes.values()) {
+      if (rt.backlog > rt.peakBacklog) rt.peakBacklog = rt.backlog;
+      if (rt.backlog > globalPeakBacklog) globalPeakBacklog = rt.backlog;
+    }
+  }
+
+  const availabilityPct = Number(
+    Math.max(0, Math.min(100, ((totalRequests - totalUpstreamFailures) / Math.max(1, totalRequests)) * 100)).toFixed(2),
+  );
+
+  let necroticCount = 0;
+  for (const rt of runtimes.values()) {
+    const nb = rt.blueprint;
+    const isNecrotic =
+      !(nb.isQuarantineVault && wards && rt.peakBacklog > 0) &&
+      rt.circuit !== 'OPEN' &&
+      rt.circuit !== 'HALF_OPEN' &&
+      (rt.errorRateEma > 0.35 || rt.peakBacklog > 450);
+    if (isNecrotic) necroticCount++;
+  }
+
+  const vitalityScore = Math.max(
+    5,
+    Math.min(100, Math.round(availabilityPct * 0.86 + (wards ? 12 : 0) - necroticCount * 8)),
+  );
 
   return {
-    scenarioId: catalog[scenarioId] ? scenarioId : 'requiem-02-retry-apocalypse',
+    scenarioId: scenario.id,
     enableResilienceWards: wards,
-    totalRequests: totalReq,
-    failedRequests: failedReq,
+    totalRequests,
+    failedRequests: totalUpstreamFailures,
     availabilityPct,
-    peakQueueBacklog: peakBacklog,
-    circuitBreakerTrips: breakerTrips,
+    peakQueueBacklog: Math.round(globalPeakBacklog),
+    circuitBreakerTrips: circuitTripCount,
     vitalityScore,
-    surgicalPrescriptions: [cfg.wardAdvice],
+    surgicalPrescriptions: [scenario.wardAdvice],
   };
 }
 

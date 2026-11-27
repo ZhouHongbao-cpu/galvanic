@@ -79,6 +79,42 @@ describe('Kiro Spec 2 — Code Vivisector Engine Correctness Properties', () => 
     const methodNode = asyncAutopsy.nodes.find((n) => n.label === 'scale()');
     expect(methodNode).toBeDefined();
     expect(asyncAutopsy.frames.some((f) => f.activeNodeId === methodNode!.id)).toBe(true);
+
+    // R2-P1-2: Verify 200KB string output is safely truncated (~600 chars) without flooding DOM
+    const hugeOut = runVivisectorAutopsySync(`const s = 'x'.repeat(200000);`);
+    expect(hugeOut.evaluationOutput!.length).toBeLessThan(700);
+    expect(hugeOut.evaluationOutput).toContain('[truncated, total 200000 chars]');
+
+    // R2-P1-3(a): Verify generator early return maintains 0 ENTER/EXIT stack imbalance
+    const genCode = `
+      function* genSeq(n: number) {
+        if (n > 2) return;
+        yield n;
+      }
+      Array.from(genSeq(5));
+    `;
+    const genAutopsy = runVivisectorAutopsySync(genCode);
+    const enters = genAutopsy.frames.filter((f) => f.eventKind === 'ENTER_NODE').length;
+    const exits = genAutopsy.frames.filter((f) => f.eventKind === 'EXIT_NODE').length;
+    expect(enters).toBeGreaterThanOrEqual(1);
+    expect(enters).toBe(exits);
+
+    // R2-P1-3(b): Verify top-level array/object destructuring captures bound values
+    const destructAutopsy = runVivisectorAutopsySync(
+      `function pair(){ return [11, 22]; }\nconst [alpha, beta] = pair();`,
+    );
+    expect(destructAutopsy.evaluationOutput).toContain('"alpha":11');
+    expect(destructAutopsy.evaluationOutput).toContain('"beta":22');
+
+    // R2-P1-3(c): Verify uncaught exception maps FATAL_SEIZURE to real crashing organ (zero orphan "fn_root")
+    const crashAutopsy = runVivisectorAutopsySync(
+      `function boom(){ throw new TypeError("nope"); }\nboom();`,
+    );
+    const validIds = new Set(crashAutopsy.nodes.map((n) => n.id));
+    for (const f of crashAutopsy.frames) {
+      expect(validIds.has(f.activeNodeId)).toBe(true);
+      expect(f.activeNodeId).not.toBe('fn_root');
+    }
   });
 
   it('Property 5: Deterministic Halting Under Unbounded Loops and Dead-Code Detection (120 runs)', () => {
