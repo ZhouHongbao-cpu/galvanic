@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "galvanic-forensic-mcp": {
+      "command": "node",
+      "args": ["./mcp-server/index.mjs"],
+      "env": {
+        "GALVANIC_EXECUTION_MODE": "autonomous-local"
+      },
+      "disabled": false,
+      "autoApprove": [
+        "galvanic_autopsy_code",
+        "galvanic_simulate_chaos",
+        "galvanic_verify_kiro_specs"
+      ],
+      "disabledTools": []
+    }
+  }
+}

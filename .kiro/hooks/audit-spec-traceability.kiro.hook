@@ -1,0 +1,20 @@
+{
+  "version": "1.0.0",
+  "enabled": true,
+  "name": "Audit Kiro Spec Traceability on Spec Update",
+  "description": "Verifies EARS acceptance criteria, 8 formal Correctness Properties, LICENSE presence, and .gitignore safety whenever any .kiro specification, steering document, or ignore rule changes.",
+  "when": {
+    "type": "fileEdited",
+    "patterns": [
+      ".kiro/specs/**/*.md",
+      ".kiro/steering/**/*.md",
+      ".kiro/hooks/**/*",
+      ".gitignore"
+    ]
+  },
+  "then": {
+    "type": "runCommand",
+    "command": "node ./scripts/verify-kiro-compliance.mjs --strict-exit2",
+    "timeout": 20
+  }
+}

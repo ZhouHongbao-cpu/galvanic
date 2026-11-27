@@ -1,0 +1,122 @@
+import type { ChaosScenarioDefinition } from '../engines/chaos-requiem/topologyModels';
+
+export const CHAOS_SCENARIOS: readonly ChaosScenarioDefinition[] = [
+  {
+    id: 'requiem-01-stampede',
+    codeName: 'Requiem #01 · Midnight Cache Stampede',
+    subtitle: 'Hot-Key TTL Expiration Unleashes Concurrent Origin DB Collapse',
+    faultPattern: 'cache-stampede',
+    defaultSeed: 20261031,
+    defaultFaultIntensity: 0.88,
+    defaultRetryCount: 3,
+    ingressQps: 2400,
+    nodes: [
+      { id: 'edge_gw', label: 'Edge Gateway', kind: 'gateway', capacityQps: 3200, baseLatencyMs: 6, x: -0.68, y: 0.0 },
+      { id: 'ward_svc', label: 'Session Ward', kind: 'service', capacityQps: 3000, baseLatencyMs: 9, x: -0.34, y: -0.32 },
+      { id: 'catalog_svc', label: 'Catalog API', kind: 'service', capacityQps: 2600, baseLatencyMs: 14, x: -0.02, y: 0.06 },
+      {
+        id: 'redis_relic',
+        label: 'Redis Relic (TTL=0!)',
+        kind: 'cache',
+        capacityQps: 5000,
+        baseLatencyMs: 2,
+        x: 0.34,
+        y: -0.3,
+        isFaultTarget: true,
+      },
+      { id: 'ledger_db', label: 'Primary Ledger DB', kind: 'database', capacityQps: 420, baseLatencyMs: 38, x: 0.66, y: 0.16 },
+    ],
+    edges: [
+      { id: 'e_gw_ward', sourceId: 'edge_gw', targetId: 'ward_svc', retryMultiplier: 1 },
+      { id: 'e_ward_cat', sourceId: 'ward_svc', targetId: 'catalog_svc', retryMultiplier: 1 },
+      { id: 'e_cat_cache', sourceId: 'catalog_svc', targetId: 'redis_relic', retryMultiplier: 2 },
+      { id: 'e_cache_db', sourceId: 'redis_relic', targetId: 'ledger_db', retryMultiplier: 3, isCacheBypassPath: true },
+      { id: 'e_cat_db', sourceId: 'catalog_svc', targetId: 'ledger_db', retryMultiplier: 3, isCacheBypassPath: true },
+    ],
+    pathologySummary:
+      'Simultaneous hot-key expiration causes 100% of concurrent Catalog workers to bypass Redis Relic and stampede Primary Ledger DB (capacity 420 QPS vs 2,400+ amplified QPS), exhausting connection pools.',
+    wardPrescription:
+      'Enable Singleflight Request Coalescing + Stale-While-Revalidate so exactly 1 leader coroutine rebuilds the expired cache entry while peers serve warm stale snapshots.',
+  },
+  {
+    id: 'requiem-02-retry-apocalypse',
+    codeName: 'Requiem #02 · Cascading Retry Apocalypse',
+    subtitle: '500ms Fraud-Oracle Tail Latency Triggers 3x Synchronous Retry Storm',
+    faultPattern: 'cascading-retry',
+    defaultSeed: 18180101,
+    defaultFaultIntensity: 0.85,
+    defaultRetryCount: 3,
+    ingressQps: 1800,
+    nodes: [
+      { id: 'api_ingress', label: 'API Ingress', kind: 'gateway', capacityQps: 2500, baseLatencyMs: 8, x: -0.68, y: -0.05 },
+      { id: 'checkout_orc', label: 'Checkout Core', kind: 'service', capacityQps: 2000, baseLatencyMs: 18, x: -0.24, y: 0.04 },
+      {
+        id: 'fraud_oracle',
+        label: 'Fraud Oracle (500ms!)',
+        kind: 'service',
+        capacityQps: 480,
+        baseLatencyMs: 520,
+        x: 0.28,
+        y: -0.34,
+        isFaultTarget: true,
+      },
+      { id: 'payment_vault', label: 'Settlement Core', kind: 'database', capacityQps: 1900, baseLatencyMs: 25, x: 0.32, y: 0.32 },
+      { id: 'audit_bus', label: 'Audit Stream', kind: 'queue', capacityQps: 3400, baseLatencyMs: 5, x: 0.68, y: 0.02 },
+    ],
+    edges: [
+      { id: 'e_ing_chk', sourceId: 'api_ingress', targetId: 'checkout_orc', retryMultiplier: 2 },
+      { id: 'e_chk_frd', sourceId: 'checkout_orc', targetId: 'fraud_oracle', retryMultiplier: 3 },
+      { id: 'e_chk_pay', sourceId: 'checkout_orc', targetId: 'payment_vault', retryMultiplier: 1 },
+      { id: 'e_pay_aud', sourceId: 'payment_vault', targetId: 'audit_bus', retryMultiplier: 1 },
+    ],
+    pathologySummary:
+      'Downstream p99 spike inside Fraud Oracle causes Checkout Core threads to block and synchronously retry 3x, amplifying load by 300% and starving upstream API Ingress.',
+    wardPrescription:
+      'Engage Three-State Adaptive Circuit Breaker (40% error threshold -> OPEN fast-fail heuristic scoring) + Thread-Pool Bulkhead isolation.',
+  },
+  {
+    id: 'requiem-03-poison-flood',
+    codeName: 'Requiem #03 · Poison Message Backpressure Flood',
+    subtitle: 'Malformed Event Payload Loops at Broker Head and Starves Consumer Guilds',
+    faultPattern: 'poison-backpressure',
+    defaultSeed: 18970526,
+    defaultFaultIntensity: 0.84,
+    defaultRetryCount: 4,
+    ingressQps: 2100,
+    nodes: [
+      { id: 'hook_gw', label: 'Webhook Ingress', kind: 'gateway', capacityQps: 2800, baseLatencyMs: 5, x: -0.68, y: 0.0 },
+      {
+        id: 'event_broker',
+        label: 'Event Broker',
+        kind: 'queue',
+        capacityQps: 2200,
+        baseLatencyMs: 11,
+        x: -0.22,
+        y: -0.04,
+        isFaultTarget: true,
+      },
+      { id: 'worker_guild_a', label: 'Worker Guild A', kind: 'service', capacityQps: 1100, baseLatencyMs: 22, x: 0.24, y: -0.34 },
+      { id: 'worker_guild_b', label: 'Worker Guild B', kind: 'service', capacityQps: 1100, baseLatencyMs: 22, x: 0.24, y: 0.28 },
+      {
+        id: 'dlq_crypt',
+        label: 'Dead-Letter Crypt',
+        kind: 'database',
+        capacityQps: 1600,
+        baseLatencyMs: 9,
+        x: 0.68,
+        y: -0.02,
+        isQuarantineVault: true,
+      },
+    ],
+    edges: [
+      { id: 'e_hgw_brk', sourceId: 'hook_gw', targetId: 'event_broker', retryMultiplier: 1 },
+      { id: 'e_brk_wa', sourceId: 'event_broker', targetId: 'worker_guild_a', retryMultiplier: 4 },
+      { id: 'e_brk_wb', sourceId: 'event_broker', targetId: 'worker_guild_b', retryMultiplier: 4 },
+      { id: 'e_brk_dlq', sourceId: 'event_broker', targetId: 'dlq_crypt', retryMultiplier: 1 },
+    ],
+    pathologySummary:
+      'Uncaught schema deserialization panic causes Worker Guilds A & B to NACK and requeue poison frames at head-of-line indefinitely, overflowing broker memory.',
+    wardPrescription:
+      'Enable Poison Quarantine Policy (maxDeliveryAttempts = 2 -> route directly to Dead-Letter Crypt) paired with Token-Bucket backpressure.',
+  },
+];

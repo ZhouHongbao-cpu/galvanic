@@ -1,0 +1,39 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "pre-tool-guard-kiro-visibility",
+      "trigger": "PreToolUse",
+      "matcher": "write|edit|shell",
+      "action": {
+        "type": "command",
+        "command": "node ./scripts/verify-kiro-compliance.mjs --strict-exit2"
+      }
+    },
+    {
+      "name": "guard-kiro-visibility-and-compliance",
+      "trigger": "PreTaskExec",
+      "action": {
+        "type": "command",
+        "command": "node ./scripts/verify-kiro-compliance.mjs --strict-exit2"
+      }
+    },
+    {
+      "name": "verify-correctness-properties-on-save",
+      "trigger": "PostFileSave",
+      "matcher": "^src/(chimera-core|wasm|engines)/.*\\.(ts|tsx|wat)$",
+      "action": {
+        "type": "command",
+        "command": "node ./node_modules/vitest/vitest.mjs run tests/properties"
+      }
+    },
+    {
+      "name": "post-task-architectural-review",
+      "trigger": "PostTaskExec",
+      "action": {
+        "type": "agent",
+        "prompt": "Confirm that all updated modules uphold the 8 Correctness Properties in .kiro/specs/*/design.md, maintain zero external credentials, and adhere to the Obsidian & Galvanic Brass visual tokens."
+      }
+    }
+  ]
+}

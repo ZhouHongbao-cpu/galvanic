@@ -1,0 +1,15 @@
+# Dependencies & build artifacts
+node_modules/
+dist/
+dist-ssr/
+coverage/
+playwright-report/
+test-results/
+*.tsbuildinfo
+*.local
+.DS_Store
+Thumbs.db
+
+# KIROWEEN COMPLIANCE GUARDRAIL: Explicitly track all .kiro governance assets
+!.kiro/
+!.kiro/**

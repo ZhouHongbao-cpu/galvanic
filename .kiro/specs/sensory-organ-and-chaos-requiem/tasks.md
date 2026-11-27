@@ -1,0 +1,22 @@
+# Implementation Plan — Sensory Organ, Chaos Requiem & Kiro MCP (`sensory-organ-and-chaos-requiem`)
+
+- [x] 1. Implement dual-pipeline WebGL2 shader and Canvas2D engraving renderers
+  - [x] 1.1 Create `src/engines/bio-shader/shaders.glsl.ts` and `webglOrganRenderer.ts` with pre-allocated typed buffers, obsidian astrolabe background, fBm synaptic lightning, and SDF cardiac chambers
+    - _Requirements: 1.1_
+  - [x] 1.2 Create `src/engines/bio-shader/canvas2dFallbackRenderer.ts` and `OrganViewport.tsx` supporting `?renderer=canvas2d`, `webglcontextlost` recovery, and anatomical node hover overlays
+    - _Requirements: 1.1, 1.2_
+- [x] 2. Implement procedural WebAudio diagnostic stethoscope and cathode oscilloscope
+  - [x] 2.1 Implement `src/engines/audio-stethoscope/impulseGenerator.ts` and `stethoscopeSynth.ts` (Lub-Dub bass, D-harmonic-minor organ, Geiger crackle, D3/G#3/D4 tritone bell, click-free `setTargetAtTime` envelopes)
+    - _Requirements: 2.1, 2.2_
+  - [x] 2.2 Build `src/engines/audio-stethoscope/CathodeOscilloscope.tsx` rendering 2048-point time-domain and FFT frequency phosphor traces
+    - _Requirements: 2.2_
+- [x] 3. Implement Chaos Requiem simulator, certificate exporter, and Kiro MCP server
+  - [x] 3.1 Build `src/engines/chaos-requiem/topologyModels.ts`, `chaosSimulator.ts`, and `src/specimens/chaosScenarios.ts` (`Midnight Cache Stampede`, `Cascading Retry Apocalypse`, `Poison Message Backpressure Flood`)
+    - _Requirements: 3.1_
+  - [x] 3.2 Build `mcp-server/index.mjs` and `.kiro/settings/mcp.json` exposing `galvanic_autopsy_code`, `galvanic_simulate_chaos`, and `galvanic_verify_kiro_specs` over stdio JSON-RPC 2.0
+    - _Requirements: 3.2_
+  - [x] 3.3 Build Victorian studio UI (`CathedralHeader`, `SpecimenVaultBar`, `GothicCodeEditor`, `SurgicalSplitArena`, `ChaosControlConsole`, `ForensicDossierPanel`, `TimeTravelScrubber`) and `autopsyCertificateExporter.ts`
+    - _Requirements: 1.2, 2.2, 3.1_
+- [x] 4. Verify Correctness Properties 7 and 8 + E2E multi-viewport compliance
+  - [x] 4.1 Implement `tests/properties/chaos-and-mcp.property.test.ts` (240+ randomized runs), `tests/unit/specimens-and-ui.test.tsx`, and `tests/e2e/galvanic.spec.ts`
+    - _Requirements: 1.1, 2.1, 3.1, 3.2_

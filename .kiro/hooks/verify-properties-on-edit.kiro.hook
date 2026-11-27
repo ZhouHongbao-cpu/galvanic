@@ -1,0 +1,20 @@
+{
+  "version": "1.0.0",
+  "enabled": true,
+  "name": "Run Galvanic Property Suite on Engine Edit",
+  "description": "Executes fast-check property-based tests (Properties 1-8) whenever core telemetry, WASM, AST vivisector, chaos simulator, or MCP server files are modified.",
+  "when": {
+    "type": "fileEdited",
+    "patterns": [
+      "src/chimera-core/**/*.ts",
+      "src/wasm/**/*",
+      "src/engines/**/*.ts",
+      "mcp-server/**/*.mjs"
+    ]
+  },
+  "then": {
+    "type": "runCommand",
+    "command": "node ./node_modules/vitest/vitest.mjs run tests/properties",
+    "timeout": 45
+  }
+}
