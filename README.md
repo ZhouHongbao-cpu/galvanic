@@ -2,6 +2,8 @@
 
 > **Frankenstein Bio-Electric Code Autopsy & Distributed Chaos Organ Studio**  
 > *Kiroween 2026 Submission · Primary Track: **Frankenstein***
+>
+> **Live Studio (Zero Setup, 15s Play)**: [https://zhouhongbao-cpu.github.io/galvanic/](https://zhouhongbao-cpu.github.io/galvanic/) · **Repository**: [https://github.com/ZhouHongbao-cpu/galvanic](https://github.com/ZhouHongbao-cpu/galvanic) · **Kiro Specs**: [`./.kiro/`](./.kiro) · **License**: [MIT](./LICENSE)
 
 **GALVANIC** brings Mary Shelley’s 18th-century bio-electricity (*Galvanism*) to modern software forensics. Built from the ground up through **Kiro Spec-Driven Engineering**, GALVANIC stitches five fundamentally incompatible computing engines—a hand-written **WebAssembly** physics & Shannon entropy kernel, **AST time-travel instrumentation**, **WebGL2** bio-organ shaders, procedural **WebAudio DSP** sonification, and an autonomous **Kiro Model Context Protocol (MCP)** server—into a single zero-latency client-side studio.
 
